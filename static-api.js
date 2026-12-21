@@ -40,7 +40,7 @@
     if (path === '/api/progress' && method === 'POST') {
       try {
         const payload = JSON.parse(init.body || '{}');
-        if (!payload || typeof payload.date !== 'string' || !payload.entry || typeof payload.entry !== 'object') {
+        if (!payload || typeof payload.date !== 'string' || !payload.date.trim() || !payload.entry || typeof payload.entry !== 'object' || Array.isArray(payload.entry)) {
           return json({ error: '进度格式无效' }, 400);
         }
         const overrides = readOverrides();

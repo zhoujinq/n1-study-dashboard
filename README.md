@@ -48,6 +48,7 @@ python -m http.server 8000
 
 ```powershell
 node tests/smoke.mjs
+node --test tests/*.test.mjs
 ```
 
 检查发布文件类型、关键首屏数据、音频字段移除情况以及静态适配代码。
