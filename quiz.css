@@ -68,3 +68,4 @@
 /* 例句汉字注音：小一号、淡一档，不抢主体 */
 .match-tile.jp em rt{font-size:0.55em;line-height:1.02;color:#84968c;letter-spacing:-0.01em}
 .match-tile.jp em ruby{margin:0;ruby-align:center}
+@media(max-width:360px){#gameStats{max-width:100%;min-width:0;box-sizing:border-box}.streak-line,.streak-line strong{white-space:normal;flex-wrap:wrap}.xp-line{white-space:normal;height:auto}.learning-stats{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.learning-stats>div{min-width:0}}

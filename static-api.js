@@ -88,7 +88,11 @@
     if (path === '/api/vocab/export' && method === 'GET') {
       return json({ preview: true, state: data.vocab, history: data.history });
     }
-    if (path === '/api/papers/catalog' && method === 'GET') return json(clone(data.paperCatalog));
+    if (path === '/api/papers/catalog' && method === 'GET') {
+      const catalog = clone(data.paperCatalog);
+      catalog.previewSetId = data.paper?.paper?.id || null;
+      return json(catalog);
+    }
     if (path === '/api/papers/state' && method === 'GET') {
       const requested = url.searchParams.get('set');
       if (requested === data.paper.paper.id) return json(clone(data.paper));
