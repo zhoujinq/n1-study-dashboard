@@ -7,6 +7,7 @@ let historyData=null,historyMonth=new Date().toLocaleDateString('en-CA',{timeZon
 const flashes=new Map(),audioPool=new Map(),OUTBOX='jlpt-matching-outbox-v2';
 const ve=id=>document.getElementById(id);
 const vesc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const safeRuby=s=>vesc(s).replace(/&lt;(\/?)(ruby|rt)&gt;/g,'<$1$2>');
 
 async function vocabRequest(path,body){
   const response=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -130,7 +131,7 @@ function mountBoard(group){
   const pageKey=group.id+':'+(group.pageNo||1);
   if(mountedSession===pageKey)return;
   mountedSession=pageKey;selected=null;flashes.clear();warmAudio(group);
-  const left=group.questions.map((q,i)=>'<button type="button" class="match-tile jp" data-jp="'+vesc(q.id)+'"><span class="word-number">'+(i+1)+'</span><strong lang="ja">'+vesc(q.word)+'</strong><em lang="ja">[例] '+(q.exampleRuby||vesc(q.example||''))+'</em></button>').join('');
+  const left=group.questions.map((q,i)=>'<button type="button" class="match-tile jp" data-jp="'+vesc(q.id)+'"><span class="word-number">'+(i+1)+'</span><strong lang="ja">'+vesc(q.word)+'</strong><em lang="ja">[例] '+(q.exampleRuby?safeRuby(q.exampleRuby):vesc(q.example||''))+'</em></button>').join('');
   const byId=Object.fromEntries(group.questions.map(q=>[q.id,q]));
   const right=shuffled(group).map(id=>'<button type="button" class="match-tile zh" data-meaning="'+vesc(id)+'"><strong>'+vesc(byId[id].meaning)+'</strong><small class="reading" lang="ja" hidden></small><span class="zh-meta"><em class="translation"></em></span></button>').join('');
   ve('quizBody').innerHTML='<div class="match-toolbar"><div class="combo-area"><strong id="comboValue">Combo × 0</strong><small id="comboGap" aria-live="polite"></small><small id="matchStatus" role="status"></small></div><button class="secondary" data-pause>暂停连刷</button></div><div class="match-board"><div class="match-column"><h3>日语</h3>'+left+'</div><div class="match-column"><h3>中文</h3>'+right+'</div></div><div id="matchSummary" role="status"></div><button class="secondary" id="retrySave" data-retry hidden>重试保存</button>';

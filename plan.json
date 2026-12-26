@@ -11,38 +11,32 @@
     "初上": {
       "title": "初级上",
       "range": "1—24",
-      "find": "初级 上册",
-      "path": "D:\\私人资料\\Codex-专门只放gpt\\公司codex\\Codex-Agent学习法\\日语N1备考\\教材\\新版中日交流标准日本语 初级 上册(第二版) (人民教育出版社,日本光村图书出版株式会社) (z-library.sk, 1lib.sk, z-lib.sk).pdf"
+      "find": "初级 上册"
     },
     "初下": {
       "title": "初级下",
       "range": "25—48",
-      "find": "初级 下册",
-      "path": "D:\\私人资料\\Codex-专门只放gpt\\公司codex\\Codex-Agent学习法\\日语N1备考\\教材\\新版中日交流标准日本语 初级 下册(第二版) (人民教育出版社, 光村图书出版株式会社) (z-library.sk, 1lib.sk, z-lib.sk).pdf"
+      "find": "初级 下册"
     },
     "中上": {
       "title": "中级上",
       "range": "1—16",
-      "find": "中级 上",
-      "path": "D:\\私人资料\\Codex-专门只放gpt\\公司codex\\Codex-Agent学习法\\日语N1备考\\教材\\新版中日交流标准日本语（第二版）中级 上 (人民教育出版社, 光村图书出版株式会社) (z-library.sk, 1lib.sk, z-lib.sk).pdf"
+      "find": "中级 上"
     },
     "中下": {
       "title": "中级下",
       "range": "17—32",
-      "find": "中级 下",
-      "path": "D:\\私人资料\\Codex-专门只放gpt\\公司codex\\Codex-Agent学习法\\日语N1备考\\教材\\新版中日交流标准日本语(第二版)中级 下 (人民教育出版社) (z-library.sk, 1lib.sk, z-lib.sk).pdf"
+      "find": "中级 下"
     },
     "高上": {
       "title": "高级上",
       "range": "1—12",
-      "find": "高级 上",
-      "path": "D:\\私人资料\\Codex-专门只放gpt\\公司codex\\Codex-Agent学习法\\日语N1备考\\教材\\新版中日交流标准日本语（第二版） 高级 上 (人民教育出版社) (z-library.sk, 1lib.sk, z-lib.sk).pdf"
+      "find": "高级 上"
     },
     "高下": {
       "title": "高级下",
       "range": "13—24",
-      "find": "高级 下",
-      "path": "D:\\私人资料\\Codex-专门只放gpt\\公司codex\\Codex-Agent学习法\\日语N1备考\\教材\\新版中日交流标准日本语（第二版） 高级 下 (人民教育出版社) (z-library.sk, 1lib.sk, z-lib.sk).pdf"
+      "find": "高级 下"
     }
   },
   "weeks": [
