@@ -9,10 +9,40 @@
     headers: { 'Content-Type': 'application/json; charset=utf-8' }
   });
 
+  const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
+  const RANGE_START = '2026-09-15';
+  const RANGE_END = '2026-12-05';
+
+  function isPlainObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  function validDateKey(key) {
+    return typeof key === 'string' && DATE_KEY.test(key) && key >= RANGE_START && key <= RANGE_END;
+  }
+
+  function cleanMinutes(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return 0;
+    return Math.min(1440, Math.max(0, n));
+  }
+
+  function cleanEntry(entry) {
+    const copy = Object.assign({}, entry);
+    if ('minutes' in copy) copy.minutes = cleanMinutes(copy.minutes);
+    return copy;
+  }
+
   function readOverrides() {
     try {
       const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-      return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+      if (!isPlainObject(value)) return {};
+      const clean = {};
+      for (const [key, entry] of Object.entries(value)) {
+        if (!validDateKey(key) || !isPlainObject(entry)) continue;
+        clean[key] = cleanEntry(entry);
+      }
+      return clean;
     } catch {
       return {};
     }
@@ -40,11 +70,11 @@
     if (path === '/api/progress' && method === 'POST') {
       try {
         const payload = JSON.parse(init.body || '{}');
-        if (!payload || typeof payload.date !== 'string' || !payload.date.trim() || !payload.entry || typeof payload.entry !== 'object' || Array.isArray(payload.entry)) {
+        if (!payload || typeof payload.date !== 'string' || !validDateKey(payload.date.trim()) || !isPlainObject(payload.entry)) {
           return json({ error: '进度格式无效' }, 400);
         }
         const overrides = readOverrides();
-        overrides[payload.date] = payload.entry;
+        overrides[payload.date.trim()] = cleanEntry(payload.entry);
         localStorage.setItem(STORAGE_KEY, JSON.stringify(overrides));
         return json({ saved: true });
       } catch {
@@ -58,7 +88,11 @@
     if (path === '/api/vocab/export' && method === 'GET') {
       return json({ preview: true, state: data.vocab, history: data.history });
     }
-    if (path === '/api/papers/catalog' && method === 'GET') return json(clone(data.paperCatalog));
+    if (path === '/api/papers/catalog' && method === 'GET') {
+      const catalog = clone(data.paperCatalog);
+      catalog.previewSetId = data.paper?.paper?.id || null;
+      return json(catalog);
+    }
     if (path === '/api/papers/state' && method === 'GET') {
       const requested = url.searchParams.get('set');
       if (requested === data.paper.paper.id) return json(clone(data.paper));
