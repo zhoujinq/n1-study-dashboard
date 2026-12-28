@@ -27,9 +27,17 @@
     return Math.min(1440, Math.max(0, n));
   }
 
+  const DONE_KEYS = ['textbook', 'vocabulary', 'listening', 'reading'];
+  const TEXT_KEYS = ['unfamiliarWords', 'listeningFirst', 'listeningRedo', 'readingFirst', 'readingRedo', 'issues', 'summary', 'override', 'words', 'note', 'scores'];
+
+  // 浏览器里的记录可能被旧版本或手动编辑写坏：完成项只认 true，文本只认字符串，
+  // 保存时间必须能解析，避免 "false" 被算作完成或非字符串让页面渲染中断。
   function cleanEntry(entry) {
     const copy = Object.assign({}, entry);
     if ('minutes' in copy) copy.minutes = cleanMinutes(copy.minutes);
+    for (const key of DONE_KEYS) if (key in copy) copy[key] = copy[key] === true;
+    for (const key of TEXT_KEYS) if (key in copy && typeof copy[key] !== 'string') delete copy[key];
+    if ('savedAt' in copy && (typeof copy.savedAt !== 'string' || Number.isNaN(Date.parse(copy.savedAt)))) delete copy.savedAt;
     return copy;
   }
 
