@@ -258,7 +258,7 @@ test('取消替换时与原有导入行为一致，没有冲突时不询问', ()
   });
 });
 
-test('替换前备份失败或状态变化时不覆盖当前进度', () => {
+test('替换前备份失败时不覆盖当前进度，变化后备份最新进度', () => {
   const incoming = JSON.stringify({ '2026-12-01': { summary: '导入内容' }, '2026-12-02': { summary: '新增' } });
   const valid = JSON.stringify({ '2026-12-01': { summary: '当前内容' } });
   const damaged = JSON.stringify({ '2026-12-01': { summary: '当前内容' }, '2026-12-03': null });
@@ -277,13 +277,18 @@ test('替换前备份失败或状态变化时不覆盖当前进度', () => {
   }
 
   const changed = setup(valid);
-  const other = JSON.stringify({ '2026-12-01': { summary: '其他页面保存的内容' } });
-  assert.throws(() => changed.window.progressRecovery.restore(incoming, () => {
+  const other = JSON.stringify({ '2026-12-01': { summary: '其他页面保存的内容' }, '2026-12-04': { summary: '其他页面新增' } }, null, 2);
+  changed.window.progressRecovery.restore(incoming, () => {
     changed.store.set(KEY, other);
     return true;
-  }), /变化|改动/);
-  assert.equal(changed.store.get(KEY), other);
-  assert.deepEqual(changed.writes, []);
+  });
+  assert.equal(changed.store.get(BACKUPS[0]), other);
+  assert.deepEqual(JSON.parse(changed.store.get(KEY)), {
+    '2026-12-01': { summary: '导入内容' },
+    '2026-12-04': { summary: '其他页面新增' },
+    '2026-12-02': { summary: '新增' }
+  });
+  assert.deepEqual(changed.writes, [BACKUPS[0], KEY]);
 
   const unreadable = setup(valid);
   assert.throws(() => unreadable.window.progressRecovery.restore(incoming, () => {
@@ -313,4 +318,37 @@ test('替换冲突记录与损坏进度共用三份备份，相同内容不重�
   env.window.progressRecovery.restore(incoming, () => true);
   assert.equal(JSON.parse(env.store.get(KEY))['2026-12-01'].summary, '导入内容');
   assert.deepEqual(BACKUPS.map(key => env.store.get(key)), ['旧备份 0', original, '旧备份 2']);
+});
+
+test('取消替换后合并最新进度，确认时保留期间新出现的冲突', () => {
+  const original = JSON.stringify({ '2026-12-01': { summary: '当前内容' } });
+  const incoming = JSON.stringify({
+    '2026-12-01': { summary: '导入内容' },
+    '2026-12-02': { summary: '导入的新增日期' },
+    '2026-12-03': { summary: '补回' }
+  });
+  const latest = JSON.stringify({
+    '2026-12-01': { summary: '其他页面修改的内容' },
+    '2026-12-02': { summary: '其他页面新增的内容' }
+  });
+  for (const accept of [false, true]) {
+    const env = setup(original);
+    const result = env.window.progressRecovery.restore(incoming, () => {
+      env.store.set(KEY, latest);
+      return accept;
+    });
+    assert.deepEqual(JSON.parse(env.store.get(KEY)), {
+      '2026-12-01': { summary: accept ? '导入内容' : '其他页面修改的内容' },
+      '2026-12-02': { summary: '其他页面新增的内容' },
+      '2026-12-03': { summary: '补回' }
+    });
+    assert.deepEqual([...result.conflicts], accept ? ['2026-12-02'] : ['2026-12-01', '2026-12-02']);
+    assert.equal(env.store.get(BACKUPS[0]), accept ? latest : undefined);
+  }
+
+  const damaged = JSON.stringify({ '2026-12-01': { summary: '当前内容' }, '2026-12-04': null });
+  const env = setup(damaged);
+  const result = env.window.progressRecovery.restore(incoming, () => true);
+  assert.equal(result.backupDamaged, true);
+  assert.equal(env.store.get(BACKUPS[0]), damaged);
 });

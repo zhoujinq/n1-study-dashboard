@@ -32,7 +32,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 <h2 id="progressRecoveryHeading">学习进度备份与恢复</h2>
 <p id="recoveryNotice"></p>
 <div id="recoveryList"></div>
-<p>下载原文后，可将其修复为以日期为键的 JSON 记录，再导入文件。导入会补回当前缺少的日期和字段；同一日期已有不同内容时，只有经你确认才会用导入记录替换，替换前会先备份当前进度。</p>
+<p>下载原文后，可将其修复为以日期为键的 JSON 记录，再导入文件。导入会补回当前缺少的日期和字段；同一日期已有不同内容时，只有经你确认才会用导入记录替换，替换前会先备份当前进度。重新导入备份可恢复被替换的记录，不会删除上次导入新补回的日期和字段。</p>
 <label for="recoveryFile">导入修复后的记录 </label><input type="file" id="recoveryFile" accept=".json,.txt,application/json,text/plain">
 <p id="recoveryStatus" role="status"></p>
 </section>
@@ -83,11 +83,15 @@ function refreshProgressRecovery(){
     row.appendChild(download);
     if(item.saved){
       const remove=document.createElement('button');remove.type='button';remove.className='secondary';remove.dataset.remove='';remove.textContent='删除备份';remove.style.marginLeft='8px';
-      remove.onclick=()=>{
-        if(!confirm('删除后无法恢复这份备份。请确认已下载原文，确定删除？'))return;
-        try{progressRecovery.remove(item.key,item.raw);$('recoveryStatus').textContent='已删除备份。'}
-        catch(e){$('recoveryStatus').textContent='删除失败：'+e.message}
-        refreshProgressRecovery();
+      remove.onclick=async()=>{
+        if(remove.disabled)return;
+        remove.disabled=true;
+        try{
+          if(await confirmProgressAction('删除这份备份？',['删除后无法恢复这份备份。请确认已下载原文，确定删除？'],'删除备份','取消')){
+            await progressRecovery.removeAsync(item.key,item.raw);$('recoveryStatus').textContent='已删除备份。';
+          }
+        }catch(e){$('recoveryStatus').textContent='删除失败：'+e.message}
+        finally{remove.disabled=false;refreshProgressRecovery()}
       };
       row.appendChild(remove);
     }
@@ -102,6 +106,34 @@ function changeDay(delta){if(dirty&&!confirm('本日尚未保存，确定切换�
 $('prev').onclick=()=>changeDay(-1);$('next').onclick=()=>changeDay(1);$('today').onclick=()=>{if(dirty&&!confirm('本日尚未保存，确定切换？'))return;$('day').value=bound(today());render()};$('day').onchange=async()=>{if(dirty){const newDay=$('day').value;const oldDay=$('title').textContent.slice(0,10);$('day').value=oldDay;await save();if(dirty)return;$('day').value=newDay}render()};$('save').onclick=save;
 document.addEventListener('input',e=>{if(e.target.id!=='day'&&!e.target.closest('#paperPanel')&&!e.target.closest('#progressRecovery')){dirty=true;$('status').textContent='有修改，点击“保存本日进度”落盘。'}});
 $('export').onclick=()=>{const u=URL.createObjectURL(new Blob([JSON.stringify(progress,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='JLPT进度-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)};
+function confirmProgressAction(title,messages,acceptLabel,cancelLabel){
+  return new Promise((resolve,reject)=>{
+    const previous=document.activeElement;
+    const dialog=document.createElement('dialog');
+    dialog.id='progressActionDialog';
+    dialog.setAttribute('aria-labelledby','progressActionTitle');
+    dialog.style.cssText='box-sizing:border-box;width:min(480px,calc(100% - 32px));max-height:calc(100% - 32px);overflow:auto;border:1px solid #cfdcc9;border-radius:12px;padding:20px;color:#172d2a;background:#fff';
+    const heading=document.createElement('h2');heading.id='progressActionTitle';heading.textContent=title;dialog.appendChild(heading);
+    for(const message of messages){const p=document.createElement('p');p.textContent=message;p.style.overflowWrap='anywhere';dialog.appendChild(p)}
+    const actions=document.createElement('div');actions.style.cssText='display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap';
+    let finished=false;
+    const finish=accepted=>{
+      if(finished)return;
+      finished=true;
+      if(dialog.open)dialog.close();
+      dialog.remove();
+      if(previous&&previous.isConnected)previous.focus();
+      resolve(accepted);
+    };
+    const cancel=document.createElement('button');cancel.type='button';cancel.className='secondary';cancel.dataset.progressCancel='';cancel.textContent=cancelLabel;cancel.onclick=()=>finish(false);
+    const accept=document.createElement('button');accept.type='button';accept.dataset.progressAccept='';accept.textContent=acceptLabel;accept.onclick=()=>finish(true);
+    dialog.addEventListener('cancel',e=>{e.preventDefault();finish(false)});
+    dialog.addEventListener('close',()=>finish(false));
+    actions.append(cancel,accept);dialog.appendChild(actions);
+    document.body.appendChild(dialog);
+    try{dialog.showModal();cancel.focus()}catch(e){finished=true;dialog.remove();reject(e)}
+  });
+}
 $('recoveryFile').onchange=async()=>{
   const input=$('recoveryFile'),file=input.files&&input.files[0];
   input.value='';
@@ -115,13 +147,14 @@ $('recoveryFile').onchange=async()=>{
     try{
       const text=await file.text();
       if(dirty)throw Error('当前有未保存的修改，请先保存或放弃修改，再导入恢复文件。');
-      result=progressRecovery.restore(text,dates=>confirm('以下日期已有不同内容：'+dates.join('、')+'。\n\n确定：用导入文件完整替换这些日期的记录，导入文件中没有的字段也会移除。替换前会备份当前全部学习进度。\n取消：保留当前已有内容，只补回缺少的日期和字段。'));
+      result=await progressRecovery.restoreAsync(text,dates=>confirmProgressAction('导入进度存在冲突',['以下日期已有不同内容：'+dates.join('、')+'。','备份后替换：用导入文件完整替换这些日期的记录，导入文件中没有的字段也会移除。替换前会备份当前全部学习进度。','只补回缺少的内容：保留当前已有内容，只补回缺少的日期和字段。'],'备份后替换','只补回缺少的内容'),()=>{if(dirty)throw Error('当前有未保存的修改，请先保存或放弃修改，再导入恢复文件。');});
     }catch(e){status.textContent='恢复失败：'+e.message;return}
     let message=(result.restored.length?'已恢复 '+result.restored.length+' 天的缺失记录或字段。':'没有需要补回的记录。')+
       (result.conflicts.length?' 以下日期已有不同内容，已保留当前记录：'+result.conflicts.join('、')+'。':'');
     if(result.replaced&&result.replaced.length){
       message=(result.restored.length?'已恢复 '+result.restored.length+' 天的缺失记录或字段。 ':'')+
-        '已替换以下日期的记录：'+result.replaced.join('、')+'。替换前的完整进度已备份，可在上方下载或重新导入。';
+        '已替换以下日期的记录：'+result.replaced.join('、')+'。替换前的完整进度已备份，'+(result.backupDamaged?'原进度有损坏，可在上方下载，修复后再重新导入。':'可在上方下载或重新导入。')+
+        (result.conflicts.length?' 以下日期已有不同内容，已保留当前记录：'+result.conflicts.join('、')+'。':'');
     }
     status.textContent=message;
     try{

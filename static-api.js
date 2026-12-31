@@ -122,6 +122,103 @@
     if (current.damaged || forceBackup) preserveCorrupted(current.raw);
     localStorage.setItem(STORAGE_KEY, serialized);
   }
+  // 不支持 Web Locks 时，通过浏览器进程传递消息，等待其他标签页的存储更新。
+  function synchronizeStorage() {
+    return new Promise(resolve => {
+      if (typeof window.BroadcastChannel !== 'function') {
+        window.setTimeout(resolve, 0);
+        return;
+      }
+      const name = STORAGE_KEY + '-sync-' + Date.now() + '-' + Math.random();
+      const sender = new window.BroadcastChannel(name);
+      const receiver = new window.BroadcastChannel(name);
+      receiver.onmessage = () => {
+        sender.close();
+        receiver.close();
+        resolve();
+      };
+      sender.postMessage('sync');
+    });
+  }
+
+  // 保存、导入和删除备份共用同一把跨标签页锁；等待用户确认时不持有锁。
+  function withStorageLock(action) {
+    const locks = window.navigator && window.navigator.locks;
+    if (locks && typeof locks.request === 'function') {
+      return locks.request(STORAGE_KEY + '-write', action);
+    }
+    return action();
+  }
+
+  function parseImported(text) {
+    let value;
+    try {
+      value = JSON.parse(text);
+    } catch {
+      throw new StorageError('导入文件不是有效的 JSON，当前进度未改动。');
+    }
+    if (isPlainObject(value) && hasOwn(value, 'days')) value = value.days;
+    const imported = inspectRaw(JSON.stringify(value === undefined ? null : value));
+    if (imported.damaged || Object.keys(imported.entries).length === 0) {
+      const dates = imported.invalidKeys.slice(0, 5).join('、');
+      throw new StorageError('导入文件中没有可恢复的有效记录，或仍含无效内容' + (dates ? '（' + dates + '）' : '') + '。当前进度未改动。');
+    }
+
+    return imported;
+  }
+
+  function planRestore(imported) {
+    const current = inspectStorage();
+    const entries = current.entries;
+    const restored = [];
+    const conflicts = [];
+    for (const [date, incoming] of Object.entries(imported.entries)) {
+      if (!hasOwn(entries, date)) {
+        entries[date] = incoming;
+        restored.push(date);
+        continue;
+      }
+      let changed = false;
+      let conflict = false;
+      for (const [field, fieldValue] of Object.entries(incoming)) {
+        if (!hasOwn(entries[date], field)) {
+          Object.defineProperty(entries[date], field, {
+            value: fieldValue, enumerable: true, writable: true, configurable: true
+          });
+          changed = true;
+        } else if (JSON.stringify(entries[date][field]) !== JSON.stringify(fieldValue)) {
+          conflict = true;
+        }
+      }
+      if (changed) restored.push(date);
+      if (conflict) conflicts.push(date);
+    }
+    return { current, entries, restored, conflicts };
+  }
+
+  function commitRestore(plan, imported, accepted, approvedDates = []) {
+    const { current, entries, restored, conflicts } = plan;
+    const replaced = accepted ? conflicts.filter(date => approvedDates.includes(date)) : [];
+    if (replaced.length) {
+      for (const date of replaced) entries[date] = imported.entries[date];
+      writeOverrides(current, entries, true);
+      const result = {
+        restored: restored.filter(date => !replaced.includes(date)),
+        conflicts: conflicts.filter(date => !replaced.includes(date)),
+        replaced
+      };
+      if (current.damaged) result.backupDamaged = true;
+      return result;
+    }
+    if (restored.length) writeOverrides(current, entries);
+    return { restored, conflicts };
+  }
+
+  function removeBackup(key, expected) {
+    if (!BACKUP_KEYS.includes(key)) throw new StorageError('无法删除这份备份。');
+    if (localStorage.getItem(key) !== expected) throw new StorageError('备份已变化，请刷新后重试。');
+    localStorage.removeItem(key);
+  }
 
   window.progressRecovery = {
     list() {
@@ -147,60 +244,47 @@
     },
 
     restore(text, confirmReplace) {
-      let value;
-      try {
-        value = JSON.parse(text);
-      } catch {
-        throw new StorageError('导入文件不是有效的 JSON，当前进度未改动。');
+      const imported = parseImported(text);
+      const plan = planRestore(imported);
+      if (plan.conflicts.length && typeof confirmReplace === 'function') {
+        const approvedDates = [...plan.conflicts];
+        const accepted = confirmReplace([...approvedDates]) === true;
+        // 确认或取消后都从最新存储重新计算，避免覆盖期间保存的进度。
+        return commitRestore(planRestore(imported), imported, accepted, approvedDates);
       }
-      if (isPlainObject(value) && hasOwn(value, 'days')) value = value.days;
-      const imported = inspectRaw(JSON.stringify(value === undefined ? null : value));
-      if (imported.damaged || Object.keys(imported.entries).length === 0) {
-        const dates = imported.invalidKeys.slice(0, 5).join('、');
-        throw new StorageError('导入文件中没有可恢复的有效记录，或仍含无效内容' + (dates ? '（' + dates + '）' : '') + '。当前进度未改动。');
-      }
+      return commitRestore(plan, imported, false);
+    },
 
-      const current = inspectStorage();
-      const entries = current.entries;
-      const restored = [];
-      const conflicts = [];
-      for (const [date, incoming] of Object.entries(imported.entries)) {
-        if (!hasOwn(entries, date)) {
-          entries[date] = incoming;
-          restored.push(date);
-          continue;
+    async restoreAsync(text, confirmReplace, beforeCommit = () => {}) {
+      const imported = parseImported(text);
+      let approvedDates = [];
+      const first = await withStorageLock(() => {
+        beforeCommit();
+        const plan = planRestore(imported);
+        if (plan.conflicts.length && typeof confirmReplace === 'function') {
+          approvedDates = [...plan.conflicts];
+          return null;
         }
-        let changed = false;
-        let conflict = false;
-        for (const [field, fieldValue] of Object.entries(incoming)) {
-          if (!hasOwn(entries[date], field)) {
-            Object.defineProperty(entries[date], field, {
-              value: fieldValue, enumerable: true, writable: true, configurable: true
-            });
-            changed = true;
-          } else if (JSON.stringify(entries[date][field]) !== JSON.stringify(fieldValue)) {
-            conflict = true;
-          }
-        }
-        if (changed) restored.push(date);
-        if (conflict) conflicts.push(date);
-      }
-      if (conflicts.length && typeof confirmReplace === 'function' && confirmReplace([...conflicts]) === true) {
-        if (inspectStorage().raw !== current.raw) {
-          throw new StorageError('确认期间学习进度已变化，未导入文件。请重新导入。');
-        }
-        for (const date of conflicts) entries[date] = imported.entries[date];
-        writeOverrides(current, entries, true);
-        return { restored: restored.filter(date => !conflicts.includes(date)), conflicts: [], replaced: conflicts };
-      }
-      if (restored.length) writeOverrides(current, entries);
-      return { restored, conflicts };
+        return { result: commitRestore(plan, imported, false) };
+      });
+      if (first) return first.result;
+
+      const accepted = (await confirmReplace([...approvedDates])) === true;
+      // 确认结束后再获取存储锁，并在锁内重新读取最新进度。
+      if (!(window.navigator && window.navigator.locks)) await synchronizeStorage();
+      return withStorageLock(() => {
+        beforeCommit();
+        return commitRestore(planRestore(imported), imported, accepted, approvedDates);
+      });
     },
 
     remove(key, expected) {
-      if (!BACKUP_KEYS.includes(key)) throw new StorageError('无法删除这份备份。');
-      if (localStorage.getItem(key) !== expected) throw new StorageError('备份已变化，请刷新后重试。');
-      localStorage.removeItem(key);
+      removeBackup(key, expected);
+    },
+
+    async removeAsync(key, expected) {
+      if (!(window.navigator && window.navigator.locks)) await synchronizeStorage();
+      return withStorageLock(() => removeBackup(key, expected));
     }
   };
 
@@ -229,9 +313,11 @@
         if (!payload || typeof payload.date !== 'string' || !validDateKey(payload.date.trim()) || !isPlainObject(payload.entry)) {
           return json({ error: '进度格式无效' }, 400);
         }
-        const current = inspectStorage();
-        current.entries[payload.date.trim()] = cleanEntry(payload.entry);
-        writeOverrides(current, current.entries);
+        await withStorageLock(() => {
+          const current = inspectStorage();
+          current.entries[payload.date.trim()] = cleanEntry(payload.entry);
+          writeOverrides(current, current.entries);
+        });
         return json({ saved: true });
       } catch (error) {
         if (error instanceof StorageError) return json({ error: error.message }, 503);

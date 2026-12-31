@@ -58,7 +58,7 @@ async function withPage(fn) {
       await send('Page.navigate', { url: 'http://127.0.0.1:' + port + '/' + query }, sessionId);
       await new Promise(r => setTimeout(r, 1200));
     };
-    await fn({ open, evalJs, pageErrors });
+    await fn({ open, evalJs, pageErrors, ws, send, sessionId, port });
     ws.close();
   } finally {
     chrome.kill('SIGKILL');
@@ -139,9 +139,17 @@ test('页面可下载损坏记录原文、导入修复后的进度并删除备�
     assert.equal(await evalJs("document.getElementById('summary').value"), '未保存的复盘');
     assert.equal(await evalJs('document.documentElement.scrollWidth > window.innerWidth'), false);
 
-    await evalJs("window.confirm = () => false; document.querySelector('#progressRecovery [data-remove]').click()");
+    const removeBackupInPage = async accept => {
+      await evalJs("document.querySelector('#progressRecovery [data-remove]').click(); 1");
+      await evalJs("document.querySelector('#progressActionDialog [" + (accept ? "data-progress-accept" : "data-progress-cancel") + "]').click(); 1");
+      await wait(100);
+    };
+
+    await removeBackupInPage(false);
+    await wait(100);
     assert.equal(await evalJs("localStorage.getItem('" + STORE + "-corrupt-1')"), broken);
-    await evalJs("window.confirm = () => true; document.querySelector('#progressRecovery [data-remove]').click()");
+    await removeBackupInPage(true);
+    await wait(100);
     assert.equal(await evalJs("localStorage.getItem('" + STORE + "-corrupt-1')"), null);
     assert.equal(await evalJs("document.getElementById('progressRecovery').hidden"), true);
     assert.deepEqual(pageErrors, []);
@@ -159,11 +167,14 @@ test('页面导入冲突记录需确认替换，取消时保留当前内容', { 
 
     const content = JSON.stringify({ '2026-12-05': { minutes: 50, summary: '修复后的复盘' } });
     const importFile = async (accept, data = content) => {
-      await evalJs('(async () => { window.prompts = []; window.confirm = message => { window.prompts.push(message); return ' + accept + '; };' +
-        'const input = document.getElementById("recoveryFile"); const transfer = new DataTransfer();' +
+      return evalJs('(async () => { const prompts = [];' +
+        'const observer = new MutationObserver(() => { const dialog = document.getElementById("progressActionDialog");' +
+        'if (dialog && !dialog.dataset.handled) { dialog.dataset.handled = "1"; prompts.push(dialog.textContent);' +
+        'dialog.querySelector(' + JSON.stringify(accept ? '[data-progress-accept]' : '[data-progress-cancel]') + ').click(); } });' +
+        'observer.observe(document.body, { childList: true });' +
+        'try { const input = document.getElementById("recoveryFile"); const transfer = new DataTransfer();' +
         'transfer.items.add(new File([' + JSON.stringify(data) + '], "repaired.json", { type: "application/json" }));' +
-        'input.files = transfer.files; await input.onchange(); })()');
-      return evalJs('window.prompts');
+        'input.files = transfer.files; await input.onchange(); return prompts; } finally { observer.disconnect(); } })()');
     };
     const get = key => evalJs('localStorage.getItem(' + JSON.stringify(key) + ')');
 
@@ -209,6 +220,139 @@ test('页面导入冲突记录需确认替换，取消时保留当前内容', { 
     assert.deepEqual(JSON.parse(await get(STORE)), JSON.parse(original));
     assert.equal(await evalJs("document.getElementById('summary').value"), '当前复盘');
     assert.equal(await evalJs('document.documentElement.scrollWidth > window.innerWidth'), false);
+    assert.deepEqual(pageErrors, []);
+  });
+});
+
+test('导入确认期间其他标签页保存进度，确认或取消后基于最新进度导入', { skip: !fs.existsSync(CHROME), timeout: 60000 }, async () => {
+  await withPage(async ({ open, evalJs, pageErrors, ws, send, sessionId, port }) => {
+    await open();
+    const target = await send('Target.createTarget', { url: 'about:blank' });
+    const attached = await send('Target.attachToTarget', { targetId: target.result.targetId, flatten: true });
+    const second = attached.result.sessionId;
+    await send('Page.enable', {}, second);
+    await send('Page.navigate', { url: 'http://127.0.0.1:' + port + '/' }, second);
+
+    const evalSecond = async expression => {
+      const res = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, second);
+      if (res.result?.exceptionDetails) throw new Error(JSON.stringify(res.result.exceptionDetails));
+      return res.result?.result?.value;
+    };
+    const until = async (check, label) => {
+      for (let i = 0; i < 100; i++) {
+        const value = await check();
+        if (value) return value;
+        await wait(50);
+      }
+      throw new Error('等待超时：' + label);
+    };
+    await until(() => evalSecond("location.protocol === 'http:' && !!window.progressRecovery"), '第二个标签页');
+
+    const backup = n => STORE + '-corrupt-' + n;
+    const incoming = {
+      '2026-12-05': { minutes: 20, summary: '导入内容' },
+      '2026-12-02': { summary: '补回的一天' }
+    };
+    const scenarios = [
+      { name: '取消', accept: false },
+      { name: '确认', accept: true },
+      { name: '另一标签页占满备份', accept: true, fillBackups: true },
+      { name: '不支持 Web Locks 时取消', accept: false, noLocks: true },
+      { name: '不支持 Web Locks 时确认', accept: true, noLocks: true }
+    ];
+
+    for (const scenario of scenarios) {
+      const original = JSON.stringify({ '2026-12-05': { minutes: 10, summary: '初始内容' } });
+      const initial = { [STORE]: original, [backup(1)]: '{broken' };
+      await evalSecond('(() => { localStorage.clear(); for (const [k, v] of Object.entries(' + JSON.stringify(initial) + ')) localStorage.setItem(k, v); })()');
+      await open('', 320);
+      if (scenario.noLocks) {
+        await evalJs("Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true })");
+      }
+
+      let dialog = null;
+      let dialogOpen = false;
+      const listener = ev => {
+        const msg = JSON.parse(ev.data);
+        if (msg.method === 'Page.javascriptDialogOpening' && msg.sessionId === sessionId) {
+          dialog = msg;
+          dialogOpen = true;
+        }
+      };
+      ws.addEventListener('message', listener);
+      let latest;
+      try {
+        await evalJs('(() => { const input = document.getElementById("recoveryFile"); const transfer = new DataTransfer();' +
+          'transfer.items.add(new File([' + JSON.stringify(JSON.stringify(incoming)) + '], "progress.json", { type: "application/json" }));' +
+          'input.files = transfer.files; window.importDone = false; input.onchange().then(() => { window.importDone = true; }); return 1; })()');
+        await until(async () => {
+          if (dialog) return true;
+          // 原生确认框会阻塞页面脚本，此时直接使用浏览器发出的对话框事件。
+          const pending = evalJs("Boolean(document.querySelector('#progressActionDialog[open]'))");
+          let shown = false;
+          let done = false;
+          pending.then(value => { shown = value; done = true; }, () => { done = true; });
+          while (!done && !dialog) await wait(20);
+          if (shown && !dialog) {
+            dialog = { inPage: true };
+            assert.equal(await evalJs("(() => { const r = document.getElementById('progressActionDialog').getBoundingClientRect(); return r.left >= 0 && r.right <= window.innerWidth; })()"), true);
+          }
+          return Boolean(dialog);
+        }, '确认框 ' + scenario.name);
+        if (!dialog.inPage) assert.equal(dialog.params.type, 'confirm');
+
+        const change = async (store, fillBackups) => {
+          const save = async (date, entry) => {
+            const response = await fetch('/api/progress', { method: 'POST', body: JSON.stringify({ date, entry }) });
+            if (response.status !== 200) throw new Error('保存失败：' + response.status);
+          };
+          await save('2026-12-04', { summary: '第二个标签页保存' });
+          await save('2026-12-05', { minutes: 15, summary: '第二个标签页修改' });
+          if (fillBackups) {
+            localStorage.setItem(store + '-corrupt-2', '其他标签页的备份 2');
+            localStorage.setItem(store + '-corrupt-3', '其他标签页的备份 3');
+          }
+          return localStorage.getItem(store);
+        };
+        latest = await evalSecond('(' + change.toString() + ')(' + JSON.stringify(STORE) + ',' + !!scenario.fillBackups + ')');
+        assert.deepEqual(JSON.parse(latest)['2026-12-04'], { summary: '第二个标签页保存' });
+        if (dialog.inPage) {
+          await evalJs("document.querySelector('#progressActionDialog [" + (scenario.accept ? "data-progress-accept" : "data-progress-cancel") + "]').click(); 1");
+        } else {
+          await send('Page.handleJavaScriptDialog', { accept: scenario.accept }, sessionId);
+        }
+        dialogOpen = false;
+      } finally {
+        ws.removeEventListener('message', listener);
+        if (dialogOpen) await send('Page.handleJavaScriptDialog', { accept: false }, sessionId);
+      }
+
+      await until(() => evalJs('window.importDone'), '导入完成 ' + scenario.name);
+      const state = await evalSecond('({ progress: localStorage.getItem(' + JSON.stringify(STORE) + '), backups: [1, 2, 3].map(n => localStorage.getItem(' + JSON.stringify(STORE) + ' + "-corrupt-" + n)) })');
+      const status = await evalJs("document.getElementById('recoveryStatus').textContent");
+
+      if (scenario.fillBackups) {
+        assert.equal(state.progress, latest, scenario.name);
+        assert.deepEqual(state.backups, ['{broken', '其他标签页的备份 2', '其他标签页的备份 3'], scenario.name);
+        assert.match(status, /恢复失败.*备份已满/);
+      } else if (scenario.accept) {
+        assert.deepEqual(JSON.parse(state.progress), {
+          '2026-12-05': incoming['2026-12-05'],
+          '2026-12-04': { summary: '第二个标签页保存' },
+          '2026-12-02': incoming['2026-12-02']
+        }, scenario.name);
+        assert.deepEqual(state.backups, ['{broken', latest, null], scenario.name);
+        assert.match(status, /已替换.*2026-12-05/);
+      } else {
+        assert.deepEqual(JSON.parse(state.progress), {
+          '2026-12-05': { minutes: 15, summary: '第二个标签页修改' },
+          '2026-12-04': { summary: '第二个标签页保存' },
+          '2026-12-02': incoming['2026-12-02']
+        }, scenario.name);
+        assert.deepEqual(state.backups, ['{broken', null, null], scenario.name);
+        assert.match(status, /已保留当前记录.*2026-12-05/);
+      }
+    }
     assert.deepEqual(pageErrors, []);
   });
 });
