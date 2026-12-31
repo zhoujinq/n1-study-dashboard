@@ -2,6 +2,8 @@
 
 这是从个人本地学习看板抽出的 GitHub Pages 版本，保留原页面布局、学习计划、当前进度摘要和首屏练习样式。
 
+当前仓库版本：v1.0.0（见 [更新记录](CHANGELOG.md)，版本号以 [VERSION](VERSION) 为准）。词汇快照的 `appVersion` 和 `progress.json` 的 `version` 不是仓库版本。
+
 ## 公开地址
 
 - 在线看板：https://zhoujinq.github.io/n1-study-dashboard/

@@ -96,7 +96,7 @@ test('公开文件不含本机绝对路径，计划 Markdown 不再链接未公�
   assert.equal(/[A-Za-z]:\\/.test(plan), false);
   assert.equal(plan.includes('z-library'), false);
 
-  const mdName = fs.readdirSync(ROOT).find(name => name.endsWith('.md') && name !== 'README.md');
+  const mdName = fs.readdirSync(ROOT).find(name => name.endsWith('.md') && name !== 'README.md' && name !== 'CHANGELOG.md');
   const md = fs.readFileSync(path.join(ROOT, mdName), 'utf8');
   const links = [...md.matchAll(/\[[^\]]*\]\(([^)]+)\)/g)].map(m => m[1]);
   assert.ok(links.length >= 3);
