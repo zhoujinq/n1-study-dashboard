@@ -438,22 +438,35 @@
     return merged;
   };
 
+  function requestAddress(input) {
+    if (typeof input === 'string') return input;
+    if (input instanceof URL) return input.href;
+    if (input && typeof input.url === 'string') return input.url;
+    if (input && typeof input.href === 'string') return input.href;
+    return String(input);
+  }
+
   window.fetch = async function staticFetch(input, init = {}) {
-    const raw = typeof input === 'string' ? input : input.url;
+    const raw = requestAddress(input);
     const url = new URL(raw, location.href);
     if (url.origin !== location.origin || !url.pathname.startsWith('/api/')) {
       return nativeFetch(input, init);
     }
 
     const path = url.pathname;
-    const method = String(init.method || 'GET').toUpperCase();
+    const requestMethod = input && typeof input === 'object' && typeof input.method === 'string' ? input.method : 'GET';
+    const method = String(init.method || requestMethod || 'GET').toUpperCase();
     const previewOnly = () => json({
       error: '在线预览版不保存此练习，请在本地看板完成；本日进度可保存在当前浏览器。'
     }, 503);
 
     if (path === '/api/progress' && method === 'POST') {
       try {
-        const payload = JSON.parse(init.body || '{}');
+        let bodyText = init.body;
+        if (bodyText == null && input && typeof input === 'object' && typeof input.text === 'function') {
+          bodyText = await input.text();
+        }
+        const payload = JSON.parse(bodyText || '{}');
         if (!payload || typeof payload.date !== 'string' || !validDateKey(payload.date.trim()) || !isPlainObject(payload.entry)) {
           return json({ error: '进度格式无效' }, 400);
         }
