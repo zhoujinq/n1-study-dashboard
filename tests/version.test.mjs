@@ -28,7 +28,9 @@ test('VERSION、README 和 CHANGELOG 的当前仓库版本一致，且 CHANGELOG
 
   const entries = headings.filter((m) => m[1] === version);
   assert.equal(entries.length, 1, `CHANGELOG 应恰好有一个 ${version} 条目`);
-  const start = entries[0].index + entries[0][0].length;
+  // 只检查标题行之后的正文，避免把标题中的日期分隔符当成变更列表项。
+  const headingLineEnd = changelog.indexOf('\n', entries[0].index);
+  const start = headingLineEnd === -1 ? changelog.length : headingLineEnd + 1;
   const next = changelog.slice(start).search(/^## /m);
   const body = next === -1 ? changelog.slice(start) : changelog.slice(start, start + next);
   assert.match(body, /^[-*] \S/m, `CHANGELOG 的 ${version} 条目应列出具体变更`);
