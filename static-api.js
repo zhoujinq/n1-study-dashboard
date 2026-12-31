@@ -41,20 +41,160 @@
     return copy;
   }
 
+  const BACKUP_KEYS = [1, 2, 3].map(index => STORAGE_KEY + '-corrupt-' + index);
+  const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+
+  class StorageError extends Error {}
+
+  function entryChanged(entry, cleaned) {
+    const keys = Object.keys(entry);
+    return keys.length !== Object.keys(cleaned).length ||
+      keys.some(key => !hasOwn(cleaned, key) || !Object.is(entry[key], cleaned[key]));
+  }
+
+  function inspectRaw(raw) {
+    const result = { raw, entries: {}, damaged: false, invalidKeys: [] };
+    if (raw === null) return result;
+    let value;
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      result.damaged = true;
+      return result;
+    }
+    if (!isPlainObject(value)) {
+      result.damaged = true;
+      return result;
+    }
+    for (const [key, entry] of Object.entries(value)) {
+      if (!validDateKey(key) || !isPlainObject(entry)) {
+        result.damaged = true;
+        result.invalidKeys.push(key);
+        continue;
+      }
+      const cleaned = cleanEntry(entry);
+      if (entryChanged(entry, cleaned)) {
+        result.damaged = true;
+        result.invalidKeys.push(key);
+      }
+      result.entries[key] = cleaned;
+    }
+    return result;
+  }
+
+  function inspectStorage() {
+    let raw;
+    try {
+      raw = localStorage.getItem(STORAGE_KEY);
+    } catch {
+      throw new StorageError('无法读取浏览器中的学习进度，原记录未覆盖。');
+    }
+    return inspectRaw(raw);
+  }
+
   function readOverrides() {
     try {
-      const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-      if (!isPlainObject(value)) return {};
-      const clean = {};
-      for (const [key, entry] of Object.entries(value)) {
-        if (!validDateKey(key) || !isPlainObject(entry)) continue;
-        clean[key] = cleanEntry(entry);
-      }
-      return clean;
+      return inspectStorage().entries;
     } catch {
       return {};
     }
   }
+
+  function preserveCorrupted(raw) {
+    try {
+      const backups = BACKUP_KEYS.map(key => localStorage.getItem(key));
+      if (backups.includes(raw)) return;
+      const free = backups.indexOf(null);
+      if (free < 0) {
+        throw new StorageError('损坏进度的备份已满（最多 ' + BACKUP_KEYS.length + ' 份），原记录未覆盖。请下载并删除旧备份后重试。');
+      }
+      const key = BACKUP_KEYS[free];
+      localStorage.setItem(key, raw);
+      if (localStorage.getItem(key) !== raw) throw new Error('backup mismatch');
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
+      throw new StorageError('无法备份损坏的学习进度，原记录未覆盖。');
+    }
+  }
+
+  function writeOverrides(current, entries) {
+    const serialized = JSON.stringify(entries);
+    if (current.damaged) preserveCorrupted(current.raw);
+    localStorage.setItem(STORAGE_KEY, serialized);
+  }
+
+  window.progressRecovery = {
+    list() {
+      const items = [];
+      let unavailable = false;
+      for (const [index, key] of BACKUP_KEYS.entries()) {
+        try {
+          const raw = localStorage.getItem(key);
+          if (raw !== null) items.push({ key, raw, label: '备份 ' + (index + 1), saved: true });
+        } catch {
+          unavailable = true;
+        }
+      }
+      try {
+        const current = inspectStorage();
+        if (current.damaged && !items.some(item => item.raw === current.raw)) {
+          items.unshift({ key: STORAGE_KEY, raw: current.raw, label: '当前已损坏的学习进度', saved: false });
+        }
+        return { items, unavailable, currentDamaged: current.damaged, limit: BACKUP_KEYS.length };
+      } catch {
+        return { items, unavailable: true, currentDamaged: false, limit: BACKUP_KEYS.length };
+      }
+    },
+
+    restore(text) {
+      let value;
+      try {
+        value = JSON.parse(text);
+      } catch {
+        throw new StorageError('导入文件不是有效的 JSON，当前进度未改动。');
+      }
+      if (isPlainObject(value) && hasOwn(value, 'days')) value = value.days;
+      const imported = inspectRaw(JSON.stringify(value === undefined ? null : value));
+      if (imported.damaged || Object.keys(imported.entries).length === 0) {
+        const dates = imported.invalidKeys.slice(0, 5).join('、');
+        throw new StorageError('导入文件中没有可恢复的有效记录，或仍含无效内容' + (dates ? '（' + dates + '）' : '') + '。当前进度未改动。');
+      }
+
+      const current = inspectStorage();
+      const entries = current.entries;
+      const restored = [];
+      const conflicts = [];
+      for (const [date, incoming] of Object.entries(imported.entries)) {
+        if (!hasOwn(entries, date)) {
+          entries[date] = incoming;
+          restored.push(date);
+          continue;
+        }
+        let changed = false;
+        let conflict = false;
+        for (const [field, fieldValue] of Object.entries(incoming)) {
+          if (!hasOwn(entries[date], field)) {
+            Object.defineProperty(entries[date], field, {
+              value: fieldValue, enumerable: true, writable: true, configurable: true
+            });
+            changed = true;
+          } else if (JSON.stringify(entries[date][field]) !== JSON.stringify(fieldValue)) {
+            conflict = true;
+          }
+        }
+        if (changed) restored.push(date);
+        if (conflict) conflicts.push(date);
+      }
+      if (restored.length) writeOverrides(current, entries);
+      return { restored, conflicts };
+    },
+
+    remove(key, expected) {
+      if (!BACKUP_KEYS.includes(key)) throw new StorageError('无法删除这份备份。');
+      if (localStorage.getItem(key) !== expected) throw new StorageError('备份已变化，请刷新后重试。');
+      localStorage.removeItem(key);
+    }
+  };
 
   window.applyOnlineProgress = function applyOnlineProgress(original) {
     const merged = clone(original);
@@ -81,11 +221,12 @@
         if (!payload || typeof payload.date !== 'string' || !validDateKey(payload.date.trim()) || !isPlainObject(payload.entry)) {
           return json({ error: '进度格式无效' }, 400);
         }
-        const overrides = readOverrides();
-        overrides[payload.date.trim()] = cleanEntry(payload.entry);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(overrides));
+        const current = inspectStorage();
+        current.entries[payload.date.trim()] = cleanEntry(payload.entry);
+        writeOverrides(current, current.entries);
         return json({ saved: true });
-      } catch {
+      } catch (error) {
+        if (error instanceof StorageError) return json({ error: error.message }, 503);
         return json({ error: '当前浏览器无法保存，请使用“导出进度”备份。' }, 503);
       }
     }

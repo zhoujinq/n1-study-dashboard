@@ -28,6 +28,14 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 <div class="record-group"><h3>词汇与问题</h3><div class="fields"><div><label for="unfamiliarWords">不熟、不会的词</label><textarea id="unfamiliarWords" placeholder="只贴需要复习的词，数量不限"></textarea></div><div><label for="issues">今天遇到的问题</label><textarea id="issues" placeholder="不会的语法、听辨困难或其他非词汇卡点"></textarea></div></div></div>
 <div class="record-group"><h3>当日复盘</h3><div class="fields"><div><label for="summary">今天学了什么</label><textarea id="summary" placeholder="教材：…&#10;听力：…&#10;词汇：…"></textarea></div><div><label for="override">当天替代任务（没改就留空）</label><textarea id="override" placeholder="例：第14课未完，今晚先收尾；不双倍补课"></textarea></div></div></div>
 <div class="row" style="margin-top:18px"><div><label for="minutes">实际用时 </label><input id="minutes" type="number" min="0" max="1440" style="width:90px"> 分钟</div><div><button id="save">保存本日进度</button> <button class="secondary" id="export">导出进度</button></div></div><p id="status" role="status">尚未保存本日记录。</p><small>在线预览保存到当前浏览器；导出进度可备份。没有勾选的项目不会自动算完成；完整词库、真题资源和音频仍在本地系统。</small></section>
+<section id="progressRecovery" aria-labelledby="progressRecoveryHeading" hidden>
+<h2 id="progressRecoveryHeading">学习进度备份与恢复</h2>
+<p id="recoveryNotice"></p>
+<div id="recoveryList"></div>
+<p>下载原文后，可将其修复为以日期为键的 JSON 记录，再导入文件。导入只会补回当前缺少的日期和字段，不会覆盖已有的不同内容。</p>
+<label for="recoveryFile">导入修复后的记录 </label><input type="file" id="recoveryFile" accept=".json,.txt,application/json,text/plain">
+<p id="recoveryStatus" role="status"></p>
+</section>
 <section><h2>12周完整安排</h2><p class="sub">展开查看每周课次、词汇范围与每日任务。课次范围已经核对纸书扫描结构页。</p><div id="weeks"></div></section>
 <section><h2>资料与计划文件</h2><div class="links"><a href="日语N1备考计划_2026-12-06.md" target="_blank">完整 Markdown 计划（82天）</a><span class="local-link" title="此资源仅保留在本地版本">本地 N1 真题库（51个考期）</span><span class="local-link" title="此资源仅保留在本地版本">下载来源清单</span><span class="local-link" title="此资源仅保留在本地版本">词库验证报告（v3.5）</span><span class="local-link" title="此资源仅保留在本地版本">完整本地音频清单</span><span class="local-link" title="此资源仅保留在本地版本">下载完整 Anki 牌组（386MB）</span><a href="https://github.com/5mdld/anki-jlpt-decks/releases/tag/26.09.06" target="_blank" rel="noopener">作者最新 Release（26.09.06）</a><a href="https://ankiweb.net/shared/info/832276382" target="_blank" rel="noopener">AnkiWeb 牌组</a><a href="https://www.jlpt.jp/samples/sampleindex.html" target="_blank" rel="noopener">JLPT官方问题集</a></div></section>
 <div class="footer">22:00 Windows 原生弹窗 · 仅当前登录用户 · 考前夜结束提醒 · 不依赖 Codex 打开 · 关闭本页面不会丢失已保存进度</div>
@@ -39,17 +47,88 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 <script>
 let plan,progress,dirty=false;const $=id=>document.getElementById(id);const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const today=()=>new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});const bound=s=>s<plan.start?plan.start:s>'2026-12-05'?'2026-12-05':s;
-async function load(){const [p,r]=await Promise.all([fetch('plan.json').then(r=>r.json()),fetch('progress.json').then(r=>r.json())]);plan=p;progress=applyOnlineProgress(r)}
+async function load(){const [p,r]=await Promise.all([fetch('plan.json').then(r=>r.json()),fetch('progress.json').then(r=>r.json())]);plan=p;progress=applyOnlineProgress(r);refreshProgressRecovery()}
 function overview(){const keys=['textbook','vocabulary','listening','reading'];let total=0,full=0;const planDates=new Set((plan.days||[]).map(d=>d.date));Object.entries(progress.days||{}).forEach(([date,d])=>{if(!planDates.has(date)||!d||typeof d!=='object'||Array.isArray(d))return;const n=keys.filter(k=>d[k]).length;total+=n;if(n===4)full++});$('bar').style.width=Math.min(100,Math.max(0,total/(82*4)*100))+'%';$('overall').textContent=`已完成 ${total}/328 项 · 全部四项完成 ${full}/82 晚 · 初始进度：初级上册第14课`;$('countdown').textContent=`距12月6日 ${Math.max(0,Math.ceil((new Date('2026-12-06T00:00:00+08:00')-new Date())/86400000))} 天`}
 function links(item){return '<div class="links">'+(item.links||[]).map(([t,u])=>/^https?:\/\//.test(u)?`<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)}</a>`:`<span class="local-link" title="PDF、MP3 等资源未上传，请在本地看板查看">${esc(t)}</span>`).join('')+'</div>'}
 function legacyScore(text,label,redo=false){if(typeof text!=='string'||!text)return'';const part=text.match(new RegExp(label+'[^;；]*'))?.[0]||'';const pattern=redo?/重做\s*([^,，;；\s]+)/:/首(?:听|做)\s*([^,，;；\s]+)/;return part.match(pattern)?.[1]||''}
 function render(){const key=bound($('day').value||today());$('day').value=key;const d=plan.days.find(x=>x.date===key)||plan.days[0];const w=plan.weeks[d.week-1];const rec=progress.days[d.date]||{};$('title').textContent=`${d.date} 周${d.weekday} · 第${d.week}周`;$('goal').textContent=w.goal;$('protocol').textContent=d.protocol;const items=[['textbook','教材 / 专项',{text:d.textbook,links:d.grammarLink?[['语法题册',d.grammarLink]]:[]}],['vocabulary','词汇费曼抽查',{text:d.vocabulary+' '+w.vocab,links:[]}],['listening','听力',d.listening],['reading','阅读',d.reading]];$('cards').innerHTML=items.map(([key,title,item])=>`<div class="card"><label class="check"><input type="checkbox" id="done-${key}" ${rec[key]?'checked':''}>${title}</label><p>${esc(item.text)}</p>${key==='vocabulary'&&w.words?'<small>本周核漏词：'+esc(w.words)+'</small>':''}${links(item)}</div>`).join('');const values={unfamiliarWords:rec.unfamiliarWords??rec.words??'',listeningFirst:rec.listeningFirst??legacyScore(rec.scores,'听力'),listeningRedo:rec.listeningRedo??legacyScore(rec.scores,'听力',true),readingFirst:rec.readingFirst??legacyScore(rec.scores,'阅读'),readingRedo:rec.readingRedo??legacyScore(rec.scores,'阅读',true),issues:rec.issues??rec.note??'',summary:rec.summary??'',override:rec.override??'',minutes:rec.minutes??''};Object.entries(values).forEach(([k,v])=>$(k).value=v);const savedAt=new Date(rec.savedAt);$('status').textContent=rec.savedAt&&!Number.isNaN(savedAt.getTime())?'上次保存：'+savedAt.toLocaleString():'尚未保存本日记录。';$('status').className='';dirty=false;overview();renderQuiz()}
+function refreshProgressRecovery(){
+  const panel=$('progressRecovery'),list=$('recoveryList');
+  let state;
+  try{state=progressRecovery.list()}catch{panel.hidden=false;$('recoveryNotice').textContent='无法读取浏览器中的学习进度。';return}
+  panel.hidden=!state.unavailable&&state.items.length===0;
+  const messages=[];
+  if(state.unavailable)messages.push('部分学习进度或备份无法读取，请稍后重试。');
+  if(state.currentDamaged)messages.push('浏览器中的学习进度有损坏。下次保存前会先备份原文；如果无法备份，则不会保存。');
+  else if(state.items.some(item=>item.saved))messages.push('已保留损坏前的学习进度原文。最多保留 '+state.limit+' 份备份，不会自动删除。');
+  $('recoveryNotice').textContent=messages.join(' ');
+  const signature=JSON.stringify(state.items);
+  if(list.dataset.signature===signature)return;
+  list.dataset.signature=signature;
+  list.replaceChildren();
+  for(const item of state.items){
+    const row=document.createElement('p');
+    const label=document.createElement('span');label.textContent=item.label+'　';row.appendChild(label);
+    const download=document.createElement('button');download.type='button';download.className='secondary';download.dataset.download='';download.textContent='下载原文';
+    download.onclick=()=>{
+      try{
+        const current=progressRecovery.list();
+        if(!current.items.some(x=>x.key===item.key&&x.raw===item.raw))throw Error('记录已变化，请重试。');
+        const u=URL.createObjectURL(new Blob([item.raw],{type:'application/json;charset=utf-8'}));
+        const a=document.createElement('a');a.href=u;a.download='JLPT损坏进度-'+item.key+'.json';a.click();
+        setTimeout(()=>URL.revokeObjectURL(u),1000);
+      }catch(e){$('recoveryStatus').textContent='下载失败：'+e.message}
+      refreshProgressRecovery();
+    };
+    row.appendChild(download);
+    if(item.saved){
+      const remove=document.createElement('button');remove.type='button';remove.className='secondary';remove.dataset.remove='';remove.textContent='删除备份';remove.style.marginLeft='8px';
+      remove.onclick=()=>{
+        if(!confirm('删除后无法恢复这份备份。请确认已下载原文，确定删除？'))return;
+        try{progressRecovery.remove(item.key,item.raw);$('recoveryStatus').textContent='已删除备份。'}
+        catch(e){$('recoveryStatus').textContent='删除失败：'+e.message}
+        refreshProgressRecovery();
+      };
+      row.appendChild(remove);
+    }
+    list.appendChild(row);
+  }
+}
+
 function renderWeeks(){$('weeks').innerHTML=plan.weeks.map(w=>`<details><summary>第${w.n}周 · ${w.start}—${w.end} · ${esc(w.goal)}</summary><p>${esc(w.vocab)}</p>${w.words?'<p>'+esc(w.words)+'</p>':''}${w.days.map(d=>`<div class="daily"><strong>${d.date} 周${d.weekday}</strong><br>教材：${esc(d.textbook)}<br>听力：${esc(d.listening.text)}<br>阅读：${esc(d.reading.text)}</div>`).join('')}</details>`).join('')}
-async function save(){const key=$('day').value;const entry={savedAt:new Date().toISOString(),minutes:(()=>{const n=Number($('minutes').value||0);return Number.isFinite(n)?Math.min(1440,Math.max(0,n)):0})()};['textbook','vocabulary','listening','reading'].forEach(k=>entry[k]=$('done-'+k).checked);['unfamiliarWords','listeningFirst','listeningRedo','readingFirst','readingRedo','issues','summary','override'].forEach(k=>entry[k]=$(k).value.trim());try{const r=await fetch('/api/progress',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({date:key,entry})});if(!r.ok)throw Error('HTTP '+r.status);progress.days[key]=entry;dirty=false;$('status').textContent='已保存到当前浏览器 · '+new Date().toLocaleTimeString();$('status').className='';overview()}catch(e){$('status').textContent='保存失败，编辑还在页面中：'+e.message;$('status').className='error'}}
+let savingProgress=false,restoringProgress=false;
+async function save(){if(restoringProgress){$('status').textContent='正在恢复进度，请稍后保存。';return}const key=$('day').value;const entry={savedAt:new Date().toISOString(),minutes:(()=>{const n=Number($('minutes').value||0);return Number.isFinite(n)?Math.min(1440,Math.max(0,n)):0})()};['textbook','vocabulary','listening','reading'].forEach(k=>entry[k]=$('done-'+k).checked);['unfamiliarWords','listeningFirst','listeningRedo','readingFirst','readingRedo','issues','summary','override'].forEach(k=>entry[k]=$(k).value.trim());savingProgress=true;try{const r=await fetch('/api/progress',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({date:key,entry})});if(!r.ok){let message='HTTP '+r.status;try{const body=await r.json();if(body&&typeof body.error==='string')message=body.error}catch{}throw Error(message)}progress.days[key]=entry;dirty=false;$('status').textContent='已保存到当前浏览器 · '+new Date().toLocaleTimeString();$('status').className='';overview()}catch(e){$('status').textContent='保存失败，编辑还在页面中：'+e.message;$('status').className='error'}finally{savingProgress=false;refreshProgressRecovery()}}
 function changeDay(delta){if(dirty&&!confirm('本日尚未保存，确定切换？'))return;const d=new Date(bound($('day').value||today())+'T12:00:00+08:00');d.setDate(d.getDate()+delta);$('day').value=bound(d.toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'}));render()}
 $('prev').onclick=()=>changeDay(-1);$('next').onclick=()=>changeDay(1);$('today').onclick=()=>{if(dirty&&!confirm('本日尚未保存，确定切换？'))return;$('day').value=bound(today());render()};$('day').onchange=async()=>{if(dirty){const newDay=$('day').value;const oldDay=$('title').textContent.slice(0,10);$('day').value=oldDay;await save();if(dirty)return;$('day').value=newDay}render()};$('save').onclick=save;
-document.addEventListener('input',e=>{if(e.target.id!=='day'&&!e.target.closest('#paperPanel')){dirty=true;$('status').textContent='有修改，点击“保存本日进度”落盘。'}});
+document.addEventListener('input',e=>{if(e.target.id!=='day'&&!e.target.closest('#paperPanel')&&!e.target.closest('#progressRecovery')){dirty=true;$('status').textContent='有修改，点击“保存本日进度”落盘。'}});
 $('export').onclick=()=>{const u=URL.createObjectURL(new Blob([JSON.stringify(progress,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='JLPT进度-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)};
+$('recoveryFile').onchange=async()=>{
+  const input=$('recoveryFile'),file=input.files&&input.files[0];
+  input.value='';
+  if(!file)return;
+  const status=$('recoveryStatus');
+  if(dirty){status.textContent='当前有未保存的修改，请先保存或放弃修改，再导入恢复文件。';return}
+  if(savingProgress||restoringProgress){status.textContent='正在处理学习进度，请稍后重试。';return}
+  restoringProgress=true;
+  try{
+    let result;
+    try{
+      const text=await file.text();
+      if(dirty)throw Error('当前有未保存的修改，请先保存或放弃修改，再导入恢复文件。');
+      result=progressRecovery.restore(text);
+    }catch(e){status.textContent='恢复失败：'+e.message;return}
+    const message=(result.restored.length?'已恢复 '+result.restored.length+' 天的缺失记录或字段。':'没有需要补回的记录。')+
+      (result.conflicts.length?' 以下日期已有不同内容，已保留当前记录：'+result.conflicts.join('、')+'。':'');
+    status.textContent=message;
+    try{
+      await load();
+      if(!dirty){renderWeeks();render()}
+      else overview();
+    }catch{status.textContent=message+' 页面未能刷新，请重新打开页面。'}
+  }finally{restoringProgress=false;refreshProgressRecovery()}
+};
+window.addEventListener('storage',e=>{if(e.key===null||e.key.startsWith('n1-github-progress-v1'))refreshProgressRecovery()});
+refreshProgressRecovery();
 window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
 
 load().then(async()=>{$('day').value=bound(today());renderWeeks();render();await setupQuiz();setInterval(async()=>{if(dirty||Array.from(document.querySelectorAll('audio')).some(a=>!a.paused))return;try{const old=JSON.stringify([plan,progress]);await load();if(JSON.stringify([plan,progress])!==old){renderWeeks();render()}}catch{}},30000)}).catch(e=>{$('overall').textContent='加载失败：请通过静态 HTTP 服务打开本页。'+e.message});
