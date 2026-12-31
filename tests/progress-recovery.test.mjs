@@ -216,7 +216,7 @@ test('确认后用导入记录替换冲突日期，并先完整备份当前进�
   });
   assert.deepEqual([...result.replaced], ['2026-12-01']);
   assert.deepEqual([...result.conflicts], []);
-  assert.deepEqual(env.writes, [BACKUPS[0], KEY]);
+  assert.deepEqual(env.writes, [BACKUPS[0], KEY + '-import-undo', KEY]);
   assert.equal(env.store.get(BACKUPS[0]), original);
   assert.equal(env.window.progressRecovery.list().items.find(item => item.key === BACKUPS[0]).raw, original);
 
@@ -242,7 +242,15 @@ test('取消替换时与原有导入行为一致，没有冲突时不询问', ()
     const actual = canceled.window.progressRecovery.restore(incoming, () => { asked++; return false; });
     assert.equal(asked, original === '{broken' ? 0 : 1);
     assert.deepEqual(JSON.parse(JSON.stringify(actual)), JSON.parse(JSON.stringify(expected)));
-    assert.deepEqual([...canceled.store], [...before.store]);
+    // 撤销记录的随机标识不同，其余存储内容应完全一致。
+    const normalized = store => [...store].map(([key, value]) => {
+      if (key !== KEY + '-import-undo') return [key, value];
+      const record = JSON.parse(value);
+      assert.equal(typeof record.id, 'string');
+      delete record.id;
+      return [key, record];
+    });
+    assert.deepEqual(normalized(canceled.store), normalized(before.store));
     assert.deepEqual(canceled.writes, [...before.writes]);
   }
 
@@ -272,7 +280,7 @@ test('替换前备份失败时不覆盖当前进度，变化后备份最新进�
     }
     const env = setup(original);
     env.window.progressRecovery.restore(incoming, () => true);
-    assert.deepEqual(env.writes, [BACKUPS[0], KEY]);
+    assert.deepEqual(env.writes, [BACKUPS[0], KEY + '-import-undo', KEY]);
     assert.equal(env.store.get(BACKUPS[0]), original);
   }
 
@@ -288,7 +296,7 @@ test('替换前备份失败时不覆盖当前进度，变化后备份最新进�
     '2026-12-04': { summary: '其他页面新增' },
     '2026-12-02': { summary: '新增' }
   });
-  assert.deepEqual(changed.writes, [BACKUPS[0], KEY]);
+  assert.deepEqual(changed.writes, [BACKUPS[0], KEY + '-import-undo', KEY]);
 
   const unreadable = setup(valid);
   assert.throws(() => unreadable.window.progressRecovery.restore(incoming, () => {

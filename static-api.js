@@ -41,6 +41,7 @@
     return copy;
   }
 
+  const UNDO_KEY = STORAGE_KEY + '-import-undo';
   const BACKUP_KEYS = [1, 2, 3].map(index => STORAGE_KEY + '-corrupt-' + index);
   const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 
@@ -122,6 +123,86 @@
     if (current.damaged || forceBackup) preserveCorrupted(current.raw);
     localStorage.setItem(STORAGE_KEY, serialized);
   }
+  function parseUndo(raw) {
+    if (raw === null) return null;
+    const value = JSON.parse(raw);
+    if (!isPlainObject(value) || !['imported', 'undone'].includes(value.phase) ||
+        !(value.before === null || typeof value.before === 'string') || typeof value.after !== 'string') {
+      throw new Error('invalid undo record');
+    }
+    return value;
+  }
+
+  function restoreUndoRecord(previous) {
+    try {
+      if (previous === null) localStorage.removeItem(UNDO_KEY);
+      else localStorage.setItem(UNDO_KEY, previous);
+    } catch {
+      // 当前进度未改变；残留记录不会导致主进度丢失。
+    }
+  }
+
+  // 只保留最近一次导入的撤销记录，独立于最多 3 份的备份。
+  function writeImport(current, entries, forceBackup = false) {
+    const serialized = JSON.stringify(entries);
+    if (current.damaged || forceBackup) preserveCorrupted(current.raw);
+    let previous;
+    try {
+      previous = localStorage.getItem(UNDO_KEY);
+    } catch {
+      throw new StorageError('无法读取撤销记录，当前进度未改动。');
+    }
+    try {
+      const snapshot = JSON.stringify({
+        id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2),
+        phase: 'imported',
+        before: current.raw,
+        after: serialized
+      });
+      localStorage.setItem(UNDO_KEY, snapshot);
+      if (localStorage.getItem(UNDO_KEY) !== snapshot) throw new Error('snapshot mismatch');
+    } catch {
+      restoreUndoRecord(previous);
+      throw new StorageError('无法保存撤销用的进度快照，当前进度未改动。');
+    }
+    try {
+      localStorage.setItem(STORAGE_KEY, serialized);
+    } catch (error) {
+      try {
+        if (localStorage.getItem(STORAGE_KEY) === current.raw) restoreUndoRecord(previous);
+      } catch {
+        // 无法确认当前进度时，保留已写入的快照。
+      }
+      throw error;
+    }
+  }
+
+  function describeUndo() {
+    let raw;
+    try {
+      raw = localStorage.getItem(UNDO_KEY);
+      if (raw === null) return null;
+      const record = parseUndo(raw);
+      let current = null;
+      let readable = true;
+      try {
+        current = localStorage.getItem(STORAGE_KEY);
+      } catch {
+        readable = false;
+      }
+      return {
+        token: raw,
+        phase: record.phase,
+        available: record.phase === 'imported' && readable && current === record.after,
+        before: record.before,
+        retained: record.phase === 'undone' ? record.after : null,
+        error: false
+      };
+    } catch {
+      return { token: raw === undefined ? null : raw, available: false, error: true, before: null, retained: null };
+    }
+  }
+
   // 不支持 Web Locks 时，通过浏览器进程传递消息，等待其他标签页的存储更新。
   function synchronizeStorage() {
     return new Promise(resolve => {
@@ -201,7 +282,7 @@
     const replaced = accepted ? conflicts.filter(date => approvedDates.includes(date)) : [];
     if (replaced.length) {
       for (const date of replaced) entries[date] = imported.entries[date];
-      writeOverrides(current, entries, true);
+      writeImport(current, entries, true);
       const result = {
         restored: restored.filter(date => !replaced.includes(date)),
         conflicts: conflicts.filter(date => !replaced.includes(date)),
@@ -210,7 +291,7 @@
       if (current.damaged) result.backupDamaged = true;
       return result;
     }
-    if (restored.length) writeOverrides(current, entries);
+    if (restored.length) writeImport(current, entries);
     return { restored, conflicts };
   }
 
@@ -237,9 +318,9 @@
         if (current.damaged && !items.some(item => item.raw === current.raw)) {
           items.unshift({ key: STORAGE_KEY, raw: current.raw, label: '当前已损坏的学习进度', saved: false });
         }
-        return { items, unavailable, currentDamaged: current.damaged, limit: BACKUP_KEYS.length };
+        return { items, unavailable, currentDamaged: current.damaged, limit: BACKUP_KEYS.length, undo: describeUndo() };
       } catch {
-        return { items, unavailable: true, currentDamaged: false, limit: BACKUP_KEYS.length };
+        return { items, unavailable: true, currentDamaged: false, limit: BACKUP_KEYS.length, undo: describeUndo() };
       }
     },
 
@@ -275,6 +356,69 @@
       return withStorageLock(() => {
         beforeCommit();
         return commitRestore(planRestore(imported), imported, accepted, approvedDates);
+      });
+    },
+
+    async undoImportAsync(token, confirm, beforeCommit = () => {}) {
+      const sync = async () => {
+        if (!(window.navigator && window.navigator.locks)) await synchronizeStorage();
+      };
+      const checked = () => {
+        beforeCommit();
+        let raw, record, current;
+        try {
+          raw = localStorage.getItem(UNDO_KEY);
+          record = parseUndo(raw);
+          current = localStorage.getItem(STORAGE_KEY);
+        } catch {
+          throw new StorageError('无法读取学习进度或撤销记录，当前进度未改动。');
+        }
+        if (!record || raw !== token || record.phase !== 'imported') {
+          throw new StorageError('撤销记录已变化或不存在，当前进度未改动。');
+        }
+        if (current !== record.after) {
+          throw new StorageError('导入后学习进度已发生变化，无法直接撤销，当前进度未改动。');
+        }
+        return record;
+      };
+
+      await sync();
+      await withStorageLock(checked);
+      if (typeof confirm !== 'function' || (await confirm()) !== true) return false;
+      await sync();
+      return withStorageLock(() => {
+        const record = checked();
+        try {
+          // 撤销前，在同一条记录中保留当前进度。
+          const retained = JSON.stringify(Object.assign({}, record, { phase: 'undone' }));
+          localStorage.setItem(UNDO_KEY, retained);
+          if (localStorage.getItem(UNDO_KEY) !== retained) throw new Error('snapshot mismatch');
+        } catch {
+          restoreUndoRecord(token);
+          throw new StorageError('无法保留当前学习进度，未撤销导入。');
+        }
+        try {
+          if (record.before === null) localStorage.removeItem(STORAGE_KEY);
+          else localStorage.setItem(STORAGE_KEY, record.before);
+        } catch (error) {
+          try {
+            if (localStorage.getItem(STORAGE_KEY) === record.after) restoreUndoRecord(token);
+          } catch {
+            // 无法确认当前进度时保留撤销前的内容。
+          }
+          throw error;
+        }
+        return true;
+      });
+    },
+
+    async clearUndoAsync(token) {
+      if (!(window.navigator && window.navigator.locks)) await synchronizeStorage();
+      return withStorageLock(() => {
+        if (token === null || localStorage.getItem(UNDO_KEY) !== token) {
+          throw new StorageError('撤销记录已变化，请刷新后重试。');
+        }
+        localStorage.removeItem(UNDO_KEY);
       });
     },
 

@@ -75,7 +75,7 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
 test('页面可下载损坏记录原文、导入修复后的进度并删除备份', { skip: !fs.existsSync(CHROME) }, async () => {
   await withPage(async ({ open, evalJs, pageErrors }) => {
     await open();
-    assert.equal(await evalJs("document.getElementById('progressRecovery').hidden"), true);
+    assert.equal(await evalJs("document.getElementById('progressRecovery').hidden"), false);
     const broken = '{"2026-12-01":{"summary":"<img src=x onerror=alert(1)>"';
     await evalJs('localStorage.setItem(' + JSON.stringify(STORE) + ',' + JSON.stringify(broken) + ')');
     await open('', 320);
@@ -151,7 +151,7 @@ test('页面可下载损坏记录原文、导入修复后的进度并删除备�
     await removeBackupInPage(true);
     await wait(100);
     assert.equal(await evalJs("localStorage.getItem('" + STORE + "-corrupt-1')"), null);
-    assert.equal(await evalJs("document.getElementById('progressRecovery').hidden"), true);
+    assert.equal(await evalJs("document.getElementById('progressRecovery').hidden"), false);
     assert.deepEqual(pageErrors, []);
   });
 });

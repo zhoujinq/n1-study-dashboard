@@ -28,12 +28,13 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 <div class="record-group"><h3>词汇与问题</h3><div class="fields"><div><label for="unfamiliarWords">不熟、不会的词</label><textarea id="unfamiliarWords" placeholder="只贴需要复习的词，数量不限"></textarea></div><div><label for="issues">今天遇到的问题</label><textarea id="issues" placeholder="不会的语法、听辨困难或其他非词汇卡点"></textarea></div></div></div>
 <div class="record-group"><h3>当日复盘</h3><div class="fields"><div><label for="summary">今天学了什么</label><textarea id="summary" placeholder="教材：…&#10;听力：…&#10;词汇：…"></textarea></div><div><label for="override">当天替代任务（没改就留空）</label><textarea id="override" placeholder="例：第14课未完，今晚先收尾；不双倍补课"></textarea></div></div></div>
 <div class="row" style="margin-top:18px"><div><label for="minutes">实际用时 </label><input id="minutes" type="number" min="0" max="1440" style="width:90px"> 分钟</div><div><button id="save">保存本日进度</button> <button class="secondary" id="export">导出进度</button></div></div><p id="status" role="status">尚未保存本日记录。</p><small>在线预览保存到当前浏览器；导出进度可备份。没有勾选的项目不会自动算完成；完整词库、真题资源和音频仍在本地系统。</small></section>
-<section id="progressRecovery" aria-labelledby="progressRecoveryHeading" hidden>
+<section id="progressRecovery" aria-labelledby="progressRecoveryHeading">
 <h2 id="progressRecoveryHeading">学习进度备份与恢复</h2>
 <p id="recoveryNotice"></p>
 <div id="recoveryList"></div>
-<p>下载原文后，可将其修复为以日期为键的 JSON 记录，再导入文件。导入会补回当前缺少的日期和字段；同一日期已有不同内容时，只有经你确认才会用导入记录替换，替换前会先备份当前进度。重新导入备份可恢复被替换的记录，不会删除上次导入新补回的日期和字段。</p>
-<label for="recoveryFile">导入修复后的记录 </label><input type="file" id="recoveryFile" accept=".json,.txt,application/json,text/plain">
+<p>下载原文后，可将其修复为以日期为键的 JSON 记录，再导入文件。导入会补回当前缺少的日期和字段；同一日期已有不同内容时，只有经你确认才会用导入记录替换，替换前会先备份当前进度。重新导入备份可恢复被替换的记录，不会删除上次导入新补回的日期和字段。“撤销上次导入”会整份恢复到导入前的状态。</p>
+<div id="importUndo"></div>
+<label for="recoveryFile">导入修复后的记录 </label><input type="file" id="recoveryFile" style="max-width:100%;box-sizing:border-box" accept=".json,.txt,application/json,text/plain">
 <p id="recoveryStatus" role="status"></p>
 </section>
 <section><h2>12周完整安排</h2><p class="sub">展开查看每周课次、词汇范围与每日任务。课次范围已经核对纸书扫描结构页。</p><div id="weeks"></div></section>
@@ -52,15 +53,95 @@ function overview(){const keys=['textbook','vocabulary','listening','reading'];l
 function links(item){return '<div class="links">'+(item.links||[]).map(([t,u])=>/^https?:\/\//.test(u)?`<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)}</a>`:`<span class="local-link" title="PDF、MP3 等资源未上传，请在本地看板查看">${esc(t)}</span>`).join('')+'</div>'}
 function legacyScore(text,label,redo=false){if(typeof text!=='string'||!text)return'';const part=text.match(new RegExp(label+'[^;；]*'))?.[0]||'';const pattern=redo?/重做\s*([^,，;；\s]+)/:/首(?:听|做)\s*([^,，;；\s]+)/;return part.match(pattern)?.[1]||''}
 function render(){const key=bound($('day').value||today());$('day').value=key;const d=plan.days.find(x=>x.date===key)||plan.days[0];const w=plan.weeks[d.week-1];const rec=progress.days[d.date]||{};$('title').textContent=`${d.date} 周${d.weekday} · 第${d.week}周`;$('goal').textContent=w.goal;$('protocol').textContent=d.protocol;const items=[['textbook','教材 / 专项',{text:d.textbook,links:d.grammarLink?[['语法题册',d.grammarLink]]:[]}],['vocabulary','词汇费曼抽查',{text:d.vocabulary+' '+w.vocab,links:[]}],['listening','听力',d.listening],['reading','阅读',d.reading]];$('cards').innerHTML=items.map(([key,title,item])=>`<div class="card"><label class="check"><input type="checkbox" id="done-${key}" ${rec[key]?'checked':''}>${title}</label><p>${esc(item.text)}</p>${key==='vocabulary'&&w.words?'<small>本周核漏词：'+esc(w.words)+'</small>':''}${links(item)}</div>`).join('');const values={unfamiliarWords:rec.unfamiliarWords??rec.words??'',listeningFirst:rec.listeningFirst??legacyScore(rec.scores,'听力'),listeningRedo:rec.listeningRedo??legacyScore(rec.scores,'听力',true),readingFirst:rec.readingFirst??legacyScore(rec.scores,'阅读'),readingRedo:rec.readingRedo??legacyScore(rec.scores,'阅读',true),issues:rec.issues??rec.note??'',summary:rec.summary??'',override:rec.override??'',minutes:rec.minutes??''};Object.entries(values).forEach(([k,v])=>$(k).value=v);const savedAt=new Date(rec.savedAt);$('status').textContent=rec.savedAt&&!Number.isNaN(savedAt.getTime())?'上次保存：'+savedAt.toLocaleString():'尚未保存本日记录。';$('status').className='';dirty=false;overview();renderQuiz()}
+function renderImportUndo(undo){
+  const box=$('importUndo'),signature=JSON.stringify(undo);
+  if(box.dataset.signature===signature)return;
+  box.dataset.signature=signature;
+  box.replaceChildren();
+  if(!undo)return;
+  const note=document.createElement('p');
+  if(undo.error)note.textContent='无法读取导入撤销记录。';
+  else if(undo.phase==='undone')note.textContent='已保留开始撤销时的学习进度，可下载。';
+  else if(undo.available)note.textContent='已保存上次导入前的完整进度，可以撤销上次导入。';
+  else note.textContent='上次导入后，学习进度已发生变化或无法读取，不能直接撤销。';
+  if(!undo.error&&undo.phase==='imported'&&undo.before===null)note.textContent+=' 导入前，浏览器没有保存学习进度。';
+  else if(!undo.error&&undo.phase==='imported'&&undo.before!==null){
+    try{const v=JSON.parse(undo.before);if(!v||typeof v!=='object'||Array.isArray(v))throw Error('damaged')}
+    catch{note.textContent+=' 导入前的学习进度已损坏，撤销后会恢复为导入前的原始内容。'}
+  }
+  box.appendChild(note);
+  const row=document.createElement('p');
+  const button=(text,action)=>{
+    const b=document.createElement('button');b.type='button';b.className='secondary';b.textContent=text;b.style.marginRight='8px';b.style.maxWidth='100%';b.onclick=action;row.appendChild(b);return b;
+  };
+  if(!undo.error){
+    if(undo.available){
+      const b=button('撤销上次导入',async()=>{
+        const status=$('recoveryStatus');
+        if(dirty){status.textContent='当前有未保存的修改，请先保存或放弃修改，再撤销导入。';return}
+        if(savingProgress||restoringProgress){status.textContent='正在处理学习进度，请稍后重试。';return}
+        restoringProgress=true;
+        try{
+          try{
+            const done=await progressRecovery.undoImportAsync(undo.token,()=>confirmProgressAction('撤销上次导入？',[
+              '将整份恢复到上次导入前的学习进度，移除上次导入新补回的日期和字段。',
+              '撤销前的当前学习进度会保留，可在此面板下载。'
+            ],'撤销上次导入','取消'),()=>{if(dirty)throw Error('当前有未保存的修改，请先保存或放弃修改，再撤销导入。');});
+            if(!done)return;
+          }catch(e){status.textContent='撤销失败：'+e.message;return}
+          status.textContent='已撤销上次导入，撤销前的学习进度已保留。';
+          try{await load();if(!dirty){renderWeeks();render()}else overview()}
+          catch{status.textContent='已撤销上次导入。 页面未能刷新，请重新打开页面。'}
+          $('recoveryFile').focus({preventScroll:true});
+        }finally{restoringProgress=false;refreshProgressRecovery()}
+      });
+      b.id='undoImport';
+    }
+    const download=(text,raw,name,kind)=>{
+      const b=button(text,()=>{
+        try{
+          const current=progressRecovery.list().undo;
+          if(!current||current.token!==undo.token)throw Error('记录已变化，请重试。');
+          const u=URL.createObjectURL(new Blob([raw],{type:'application/json;charset=utf-8'}));
+          const a=document.createElement('a');a.href=u;a.download=name;a.click();
+          setTimeout(()=>URL.revokeObjectURL(u),1000);
+        }catch(e){$('recoveryStatus').textContent='下载失败：'+e.message}
+        refreshProgressRecovery();
+      });
+      b.dataset.undoDownload=kind;
+    };
+    if(undo.phase==='imported'&&undo.before!==null)download('下载导入前的进度',undo.before,'JLPT进度-导入前.json','before');
+    if(undo.phase==='undone')download('下载撤销前的进度',undo.retained,'JLPT进度-撤销前.json','retained');
+  }
+  if(undo.token!==null){
+    button('删除撤销记录',async()=>{
+      const status=$('recoveryStatus');
+      if(savingProgress||restoringProgress){status.textContent='正在处理学习进度，请稍后重试。';return}
+      restoringProgress=true;
+      try{
+        if(await confirmProgressAction('删除这份撤销记录？',['删除后将无法撤销上次导入，此记录中保留的进度也无法恢复。当前学习进度不会改变。'],'删除撤销记录','取消')){
+          await progressRecovery.clearUndoAsync(undo.token);
+          status.textContent='已删除撤销记录。';
+          $('recoveryFile').focus({preventScroll:true});
+        }
+      }catch(e){status.textContent='删除失败：'+e.message}
+      finally{restoringProgress=false;refreshProgressRecovery()}
+    });
+  }
+  box.appendChild(row);
+}
+
 function refreshProgressRecovery(){
   const panel=$('progressRecovery'),list=$('recoveryList');
   let state;
   try{state=progressRecovery.list()}catch{panel.hidden=false;$('recoveryNotice').textContent='无法读取浏览器中的学习进度。';return}
-  panel.hidden=!state.unavailable&&state.items.length===0;
+  panel.hidden=false;
+  renderImportUndo(state.undo||null);
   const messages=[];
   if(state.unavailable)messages.push('部分学习进度或备份无法读取，请稍后重试。');
   if(state.currentDamaged)messages.push('浏览器中的学习进度有损坏。下次保存前会先备份原文；如果无法备份，则不会保存。');
   else if(state.items.some(item=>item.saved))messages.push('已保留覆盖前的学习进度原文。最多保留 '+state.limit+' 份备份，不会自动删除。');
+  if(!state.unavailable&&state.items.length===0)messages.push('当前没有已保存的备份，可以随时导入修复文件或之前导出的学习进度。');
   $('recoveryNotice').textContent=messages.join(' ');
   const signature=JSON.stringify(state.items);
   if(list.dataset.signature===signature)return;
