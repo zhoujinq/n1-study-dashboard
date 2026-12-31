@@ -32,7 +32,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 <h2 id="progressRecoveryHeading">学习进度备份与恢复</h2>
 <p id="recoveryNotice"></p>
 <div id="recoveryList"></div>
-<p>下载原文后，可将其修复为以日期为键的 JSON 记录，再导入文件。导入只会补回当前缺少的日期和字段，不会覆盖已有的不同内容。</p>
+<p>下载原文后，可将其修复为以日期为键的 JSON 记录，再导入文件。导入会补回当前缺少的日期和字段；同一日期已有不同内容时，只有经你确认才会用导入记录替换，替换前会先备份当前进度。</p>
 <label for="recoveryFile">导入修复后的记录 </label><input type="file" id="recoveryFile" accept=".json,.txt,application/json,text/plain">
 <p id="recoveryStatus" role="status"></p>
 </section>
@@ -60,7 +60,7 @@ function refreshProgressRecovery(){
   const messages=[];
   if(state.unavailable)messages.push('部分学习进度或备份无法读取，请稍后重试。');
   if(state.currentDamaged)messages.push('浏览器中的学习进度有损坏。下次保存前会先备份原文；如果无法备份，则不会保存。');
-  else if(state.items.some(item=>item.saved))messages.push('已保留损坏前的学习进度原文。最多保留 '+state.limit+' 份备份，不会自动删除。');
+  else if(state.items.some(item=>item.saved))messages.push('已保留覆盖前的学习进度原文。最多保留 '+state.limit+' 份备份，不会自动删除。');
   $('recoveryNotice').textContent=messages.join(' ');
   const signature=JSON.stringify(state.items);
   if(list.dataset.signature===signature)return;
@@ -75,7 +75,7 @@ function refreshProgressRecovery(){
         const current=progressRecovery.list();
         if(!current.items.some(x=>x.key===item.key&&x.raw===item.raw))throw Error('记录已变化，请重试。');
         const u=URL.createObjectURL(new Blob([item.raw],{type:'application/json;charset=utf-8'}));
-        const a=document.createElement('a');a.href=u;a.download='JLPT损坏进度-'+item.key+'.json';a.click();
+        const a=document.createElement('a');a.href=u;a.download='JLPT进度备份-'+item.key+'.json';a.click();
         setTimeout(()=>URL.revokeObjectURL(u),1000);
       }catch(e){$('recoveryStatus').textContent='下载失败：'+e.message}
       refreshProgressRecovery();
@@ -115,10 +115,14 @@ $('recoveryFile').onchange=async()=>{
     try{
       const text=await file.text();
       if(dirty)throw Error('当前有未保存的修改，请先保存或放弃修改，再导入恢复文件。');
-      result=progressRecovery.restore(text);
+      result=progressRecovery.restore(text,dates=>confirm('以下日期已有不同内容：'+dates.join('、')+'。\n\n确定：用导入文件完整替换这些日期的记录，导入文件中没有的字段也会移除。替换前会备份当前全部学习进度。\n取消：保留当前已有内容，只补回缺少的日期和字段。'));
     }catch(e){status.textContent='恢复失败：'+e.message;return}
-    const message=(result.restored.length?'已恢复 '+result.restored.length+' 天的缺失记录或字段。':'没有需要补回的记录。')+
+    let message=(result.restored.length?'已恢复 '+result.restored.length+' 天的缺失记录或字段。':'没有需要补回的记录。')+
       (result.conflicts.length?' 以下日期已有不同内容，已保留当前记录：'+result.conflicts.join('、')+'。':'');
+    if(result.replaced&&result.replaced.length){
+      message=(result.restored.length?'已恢复 '+result.restored.length+' 天的缺失记录或字段。 ':'')+
+        '已替换以下日期的记录：'+result.replaced.join('、')+'。替换前的完整进度已备份，可在上方下载或重新导入。';
+    }
     status.textContent=message;
     try{
       await load();

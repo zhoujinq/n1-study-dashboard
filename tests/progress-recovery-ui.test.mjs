@@ -147,3 +147,68 @@ test('页面可下载损坏记录原文、导入修复后的进度并删除备�
     assert.deepEqual(pageErrors, []);
   });
 });
+
+test('页面导入冲突记录需确认替换，取消时保留当前内容', { skip: !fs.existsSync(CHROME) }, async () => {
+  await withPage(async ({ open, evalJs, pageErrors }) => {
+    await open('', 320);
+    const corrupted = '{broken';
+    const original = JSON.stringify({ '2026-12-05': { minutes: 0, summary: '当前复盘', note: '旧备注' } }, null, 2);
+    await evalJs('localStorage.setItem(' + JSON.stringify(STORE + '-corrupt-1') + ',' + JSON.stringify(corrupted) + ');' +
+      'localStorage.setItem(' + JSON.stringify(STORE) + ',' + JSON.stringify(original) + ')');
+    await open('', 320);
+
+    const content = JSON.stringify({ '2026-12-05': { minutes: 50, summary: '修复后的复盘' } });
+    const importFile = async (accept, data = content) => {
+      await evalJs('(async () => { window.prompts = []; window.confirm = message => { window.prompts.push(message); return ' + accept + '; };' +
+        'const input = document.getElementById("recoveryFile"); const transfer = new DataTransfer();' +
+        'transfer.items.add(new File([' + JSON.stringify(data) + '], "repaired.json", { type: "application/json" }));' +
+        'input.files = transfer.files; await input.onchange(); })()');
+      return evalJs('window.prompts');
+    };
+    const get = key => evalJs('localStorage.getItem(' + JSON.stringify(key) + ')');
+
+    const canceled = await importFile(false);
+    assert.equal(canceled.length, 1);
+    assert.match(canceled[0], /2026-12-05/);
+    assert.match(canceled[0], /备份/);
+    assert.equal(await get(STORE), original);
+    assert.equal(await get(STORE + '-corrupt-2'), null);
+    assert.equal(await evalJs("document.getElementById('recoveryStatus').textContent"),
+      '没有需要补回的记录。 以下日期已有不同内容，已保留当前记录：2026-12-05。');
+
+    await evalJs('localStorage.setItem(' + JSON.stringify(STORE + '-corrupt-2') + ', "backup-2"); localStorage.setItem(' + JSON.stringify(STORE + '-corrupt-3') + ', "backup-3")');
+    await importFile(true);
+    assert.equal(await get(STORE), original);
+    assert.match(await evalJs("document.getElementById('recoveryStatus').textContent"), /恢复失败.*备份已满/);
+    await evalJs('localStorage.removeItem(' + JSON.stringify(STORE + '-corrupt-2') + '); localStorage.removeItem(' + JSON.stringify(STORE + '-corrupt-3') + ')');
+
+    await importFile(true);
+    assert.deepEqual(JSON.parse(await get(STORE)), JSON.parse(content));
+    assert.equal(await get(STORE + '-corrupt-1'), corrupted);
+    assert.equal(await get(STORE + '-corrupt-2'), original);
+    assert.equal(await evalJs("document.getElementById('summary').value"), '修复后的复盘');
+    assert.match(await evalJs("document.getElementById('recoveryStatus').textContent"), /已替换.*2026-12-05/);
+
+    const download = () => evalJs(`(async () => {
+      let captured = null;
+      const origCreate = URL.createObjectURL;
+      const origClick = HTMLAnchorElement.prototype.click;
+      URL.createObjectURL = blob => { captured = blob; return origCreate.call(URL, blob); };
+      HTMLAnchorElement.prototype.click = function() {};
+      try {
+        document.querySelectorAll('#progressRecovery [data-download]')[1].click();
+        return captured ? await captured.text() : null;
+      } finally {
+        URL.createObjectURL = origCreate;
+        HTMLAnchorElement.prototype.click = origClick;
+      }
+    })()`);
+    assert.equal(await download(), original);
+    assert.deepEqual(await importFile(true), []);
+    await importFile(true, original);
+    assert.deepEqual(JSON.parse(await get(STORE)), JSON.parse(original));
+    assert.equal(await evalJs("document.getElementById('summary').value"), '当前复盘');
+    assert.equal(await evalJs('document.documentElement.scrollWidth > window.innerWidth'), false);
+    assert.deepEqual(pageErrors, []);
+  });
+});

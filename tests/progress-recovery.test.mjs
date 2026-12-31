@@ -187,3 +187,130 @@ test('导入无效文件或导入时存储失败，不改动原进度', () => {
   assert.equal(env.store.get(BACKUPS[0]), current);
   assert.equal(JSON.parse(env.store.get(KEY))['2026-12-01'].summary, '恢复');
 });
+
+test('确认后用导入记录替换冲突日期，并先完整备份当前进度', () => {
+  const original = JSON.stringify({
+    '2026-11-30': { minutes: 15, summary: '不在导入文件中' },
+    '2026-12-01': { minutes: 0, summary: '当前记录', savedAt: '2026-12-01T10:00:00Z', note: '旧备注' },
+    '2026-12-02': { minutes: 20 },
+  }, null, 2);
+  const incoming = {
+    '2026-12-01': { minutes: 60, summary: '修复后的记录' },
+    '2026-12-02': { minutes: 20, textbook: true },
+    '2026-12-03': { summary: '补回的一天' },
+  };
+  const env = setup(original);
+  const prompts = [];
+  const result = env.window.progressRecovery.restore(JSON.stringify({ version: 2, days: incoming }), dates => {
+    prompts.push([...dates]);
+    assert.deepEqual(env.writes, []);
+    assert.equal(env.store.get(KEY), original);
+    return true;
+  });
+  assert.deepEqual(prompts, [['2026-12-01']]);
+  assert.deepEqual(JSON.parse(env.store.get(KEY)), {
+    '2026-11-30': { minutes: 15, summary: '不在导入文件中' },
+    '2026-12-01': incoming['2026-12-01'],
+    '2026-12-02': { minutes: 20, textbook: true },
+    '2026-12-03': { summary: '补回的一天' },
+  });
+  assert.deepEqual([...result.replaced], ['2026-12-01']);
+  assert.deepEqual([...result.conflicts], []);
+  assert.deepEqual(env.writes, [BACKUPS[0], KEY]);
+  assert.equal(env.store.get(BACKUPS[0]), original);
+  assert.equal(env.window.progressRecovery.list().items.find(item => item.key === BACKUPS[0]).raw, original);
+
+  const restored = env.window.progressRecovery.restore(env.store.get(BACKUPS[0]), () => true);
+  assert.deepEqual([...restored.conflicts], []);
+  const after = JSON.parse(env.store.get(KEY));
+  assert.deepEqual(after['2026-12-01'], JSON.parse(original)['2026-12-01']);
+  assert.deepEqual(after['2026-11-30'], JSON.parse(original)['2026-11-30']);
+  // 补充而没有冲突的字段不会因重新导入而消失。
+  assert.deepEqual(after['2026-12-02'], { minutes: 20, textbook: true });
+});
+
+test('取消替换时与原有导入行为一致，没有冲突时不询问', () => {
+  const incoming = JSON.stringify({
+    '2026-12-01': { summary: '导入内容', textbook: true },
+    '2026-12-02': { minutes: 30 },
+  });
+  for (const original of ['{broken', JSON.stringify({ '2026-12-01': { summary: '当前内容' }, '2026-12-03': null })]) {
+    const before = setup(original);
+    const canceled = setup(original);
+    const expected = before.window.progressRecovery.restore(incoming);
+    let asked = 0;
+    const actual = canceled.window.progressRecovery.restore(incoming, () => { asked++; return false; });
+    assert.equal(asked, original === '{broken' ? 0 : 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(actual)), JSON.parse(JSON.stringify(expected)));
+    assert.deepEqual([...canceled.store], [...before.store]);
+    assert.deepEqual(canceled.writes, [...before.writes]);
+  }
+
+  const original = JSON.stringify({ '2026-12-01': { summary: '当前内容' } });
+  const env = setup(original);
+  let asked = 0;
+  env.window.progressRecovery.restore(JSON.stringify({ '2026-12-01': { summary: '导入内容' } }), () => { asked++; return false; });
+  env.window.progressRecovery.restore(JSON.stringify({ '2026-12-02': { summary: '新增' } }), () => { asked++; return true; });
+  assert.equal(asked, 1);
+  assert.deepEqual(JSON.parse(env.store.get(KEY)), {
+    '2026-12-01': { summary: '当前内容' },
+    '2026-12-02': { summary: '新增' },
+  });
+});
+
+test('替换前备份失败或状态变化时不覆盖当前进度', () => {
+  const incoming = JSON.stringify({ '2026-12-01': { summary: '导入内容' }, '2026-12-02': { summary: '新增' } });
+  const valid = JSON.stringify({ '2026-12-01': { summary: '当前内容' } });
+  const damaged = JSON.stringify({ '2026-12-01': { summary: '当前内容' }, '2026-12-03': null });
+  for (const original of [valid, damaged]) {
+    for (const [kind, key] of [['write', BACKUPS[0]], ['read', BACKUPS[0]], ['silentWrite', BACKUPS[0]], ['write', KEY]]) {
+      const env = setup(original);
+      env.faults[kind].add(key);
+      assert.throws(() => env.window.progressRecovery.restore(incoming, () => true), kind + ' ' + key);
+      assert.equal(env.store.get(KEY), original);
+      if (key === KEY) assert.equal(env.store.get(BACKUPS[0]), original);
+    }
+    const env = setup(original);
+    env.window.progressRecovery.restore(incoming, () => true);
+    assert.deepEqual(env.writes, [BACKUPS[0], KEY]);
+    assert.equal(env.store.get(BACKUPS[0]), original);
+  }
+
+  const changed = setup(valid);
+  const other = JSON.stringify({ '2026-12-01': { summary: '其他页面保存的内容' } });
+  assert.throws(() => changed.window.progressRecovery.restore(incoming, () => {
+    changed.store.set(KEY, other);
+    return true;
+  }), /变化|改动/);
+  assert.equal(changed.store.get(KEY), other);
+  assert.deepEqual(changed.writes, []);
+
+  const unreadable = setup(valid);
+  assert.throws(() => unreadable.window.progressRecovery.restore(incoming, () => {
+    unreadable.faults.read.add(KEY);
+    return true;
+  }));
+  assert.equal(unreadable.store.get(KEY), valid);
+  assert.deepEqual(unreadable.writes, []);
+});
+
+test('替换冲突记录与损坏进度共用三份备份，相同内容不重复备份', () => {
+  const original = JSON.stringify({ '2026-12-01': { summary: '当前内容' } });
+  const incoming = JSON.stringify({ '2026-12-01': { summary: '导入内容' } });
+  const env = setup(original);
+  BACKUPS.forEach((key, i) => env.store.set(key, '旧备份 ' + i));
+  assert.throws(() => env.window.progressRecovery.restore(incoming, () => true), /备份已满/);
+  assert.equal(env.store.get(KEY), original);
+  assert.deepEqual(BACKUPS.map(key => env.store.get(key)), ['旧备份 0', '旧备份 1', '旧备份 2']);
+  assert.deepEqual(env.writes, []);
+
+  env.window.progressRecovery.remove(BACKUPS[1], '旧备份 1');
+  env.faults.write.add(KEY);
+  assert.throws(() => env.window.progressRecovery.restore(incoming, () => true));
+  assert.equal(env.store.get(KEY), original);
+  assert.equal(env.store.get(BACKUPS[1]), original);
+  env.faults.write.clear();
+  env.window.progressRecovery.restore(incoming, () => true);
+  assert.equal(JSON.parse(env.store.get(KEY))['2026-12-01'].summary, '导入内容');
+  assert.deepEqual(BACKUPS.map(key => env.store.get(key)), ['旧备份 0', original, '旧备份 2']);
+});

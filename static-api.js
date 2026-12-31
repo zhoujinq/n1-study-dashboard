@@ -106,20 +106,20 @@
       if (backups.includes(raw)) return;
       const free = backups.indexOf(null);
       if (free < 0) {
-        throw new StorageError('损坏进度的备份已满（最多 ' + BACKUP_KEYS.length + ' 份），原记录未覆盖。请下载并删除旧备份后重试。');
+        throw new StorageError('学习进度的备份已满（最多 ' + BACKUP_KEYS.length + ' 份），原记录未覆盖。请下载并删除旧备份后重试。');
       }
       const key = BACKUP_KEYS[free];
       localStorage.setItem(key, raw);
       if (localStorage.getItem(key) !== raw) throw new Error('backup mismatch');
     } catch (error) {
       if (error instanceof StorageError) throw error;
-      throw new StorageError('无法备份损坏的学习进度，原记录未覆盖。');
+      throw new StorageError('无法备份学习进度，原记录未覆盖。');
     }
   }
 
-  function writeOverrides(current, entries) {
+  function writeOverrides(current, entries, forceBackup = false) {
     const serialized = JSON.stringify(entries);
-    if (current.damaged) preserveCorrupted(current.raw);
+    if (current.damaged || forceBackup) preserveCorrupted(current.raw);
     localStorage.setItem(STORAGE_KEY, serialized);
   }
 
@@ -146,7 +146,7 @@
       }
     },
 
-    restore(text) {
+    restore(text, confirmReplace) {
       let value;
       try {
         value = JSON.parse(text);
@@ -184,6 +184,14 @@
         }
         if (changed) restored.push(date);
         if (conflict) conflicts.push(date);
+      }
+      if (conflicts.length && typeof confirmReplace === 'function' && confirmReplace([...conflicts]) === true) {
+        if (inspectStorage().raw !== current.raw) {
+          throw new StorageError('确认期间学习进度已变化，未导入文件。请重新导入。');
+        }
+        for (const date of conflicts) entries[date] = imported.entries[date];
+        writeOverrides(current, entries, true);
+        return { restored: restored.filter(date => !conflicts.includes(date)), conflicts: [], replaced: conflicts };
       }
       if (restored.length) writeOverrides(current, entries);
       return { restored, conflicts };
